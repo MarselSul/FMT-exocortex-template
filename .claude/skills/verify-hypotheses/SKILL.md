@@ -13,6 +13,11 @@ gates_rationale: "IntegrationGate пропущен явным разрешени
 triggers:
   slash: [/verify-hypotheses]
   phrases: ["сверь гипотезы недели", "сверь гипотезы"]
+routing:
+  executor: sonnet
+  deterministic: false
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # /verify-hypotheses
@@ -30,13 +35,13 @@ triggers:
 ## Preconditions
 
 1. **WP Gate precondition.** Задача привязана к РП-496 (Журнал гипотез, LPF-регламент обратной связи), фаза 3.
-2. **Журнал существует.** `{{GOVERNANCE_REPO}}/current/hypotheses-log.md` — если файла нет, сообщить пилоту и завершить (журнал ещё не создан или создан в другом месте).
+2. **Журнал существует.** `${IWE_GOVERNANCE_REPO:-DS-strategy}/current/hypotheses-log.md` — если файла нет, сообщить пилоту и завершить (журнал ещё не создан или создан в другом месте).
 
 ## Algorithm
 
 ### Step 1 — Прочитать журнал и отфильтровать
 
-Input: `{{GOVERNANCE_REPO}}/current/hypotheses-log.md`
+Input: `${IWE_GOVERNANCE_REPO:-DS-strategy}/current/hypotheses-log.md`
 Action: прочитать все записи. Отобрать те, у которых `Статус: на сверке` И `Дата сверки` ≤ сегодня. Записи со статусом `черновик` (не подтверждённые пилотом на Note-Review) пропустить — они вне цикла сверки. Записи, уже имеющие вердикт (`подтверждена`/`опровергнута`/`частично подтверждена`/`неприменимо`), пропустить.
 Output: список ID (H-NNN) с наступившей датой сверки, готовых к проверке. Если список пуст — сообщить «Нет гипотез с наступившей датой сверки» и завершить (не ошибка, штатный результат).
 
@@ -81,7 +86,7 @@ Output: изменения сохранены, история гипотез н�
 ## Verification
 
 ```bash
-bash scripts/verify-skill.sh verify-hypotheses
+bash .claude/skills/skill-creator/scripts/verify-skill.sh verify-hypotheses
 ```
 Ожидаемый результат: PASS. Живая проверка — вызвать скилл вручную после 2026-09-01 (дата сверки первой записи H-001 в `hypotheses-log.md`), убедиться, что алгоритм находит именно эту запись и не находит других (журнал сейчас содержит только H-001).
 

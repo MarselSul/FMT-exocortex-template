@@ -3,6 +3,14 @@
 
 ## Алгоритм (skill /day-open, шаги 0-7)
 
+> **Эта промпт-ветка — ручной путь** (`strategist.sh day-plan`, ответ без LLM в автоматическом прогоне не нужен). Автоматический рассветный прогон использует детерминированный `scripts/day-open-pipeline.sh`, который читает `day-open.before/.after/.checks` механически через `day-open-hooks-runner.sh` (extensions/README.md) — там этот шаг не нужен повторно.
+
+### Шаг -1 — Extensions (before)
+
+issue #884: тот же класс дефекта, что был у `week-review.md` (см. шаг 5b там) — пользовательские расширения `day-open.before.*` подключены к интерактивному скиллу `/day-open`, но этот ручной сценарий (`strategist.sh day-plan`) их не читал вовсе.
+
+`bash .claude/scripts/load-extensions.sh day-open before` → Exit 0: `Read` каждый файл из вывода (alphabetic), выполнить как первые шаги. Exit 1: расширений нет, продолжить как обычно.
+
 ### Шаг 0 — Scaffold (детерминированный каркас, БЛОКИРУЮЩЕЕ)
 
 ```bash
@@ -85,6 +93,10 @@ fi
    - Если есть — классифицировать по 7 категориям (НЭП / Задача / Знание / Черновик / Личные / Шум).
    - НЕ помечать заметки и НЕ архивировать (разбор заметок — только по команде пилота, сценарий Note-Review; автозапуска по расписанию нет, решение владельца шаблона, июль 2026).
 
+### Шаг 6b — Extensions (after)
+
+`bash .claude/scripts/load-extensions.sh day-open after` → Exit 0: `Read` каждый файл из вывода (alphabetic), выполнить. Exit 1: расширений нет, продолжить.
+
 ### Шаг 7 — сохранение и коммит
 
 ```bash
@@ -103,7 +115,7 @@ git -C "$REPO_DIR" push
 - ✅ Все решения принимай по skill /day-open (`${IWE_WORKSPACE:-{{WORKSPACE_DIR}}}/.claude/skills/day-open/SKILL.md`)
 - ✅ Финал: SUCCESS + git push (Telegram-уведомление отправляет strategist.sh автоматически после завершения)
 
-## Источники (на сервере tsekh-1)
+## Источники
 
 - HUB: `{{WORKSPACE_DIR}}/{{GOVERNANCE_REPO}}/current/`
 - SPOKES: `{{WORKSPACE_DIR}}/*/WORKPLAN.md`

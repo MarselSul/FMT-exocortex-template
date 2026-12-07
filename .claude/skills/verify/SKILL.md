@@ -17,6 +17,8 @@ interaction: multi-step
 gates_required: []
 gates_enforced: []
 gates_rationale: "операционный скилл; WP Gate применим только при создании нового РП, не для операционных вызовов"
+audience: user
+runs_on: [claude, kimi]
 ---
 
 # Верификация артефакта
@@ -52,7 +54,7 @@ bash .claude/scripts/load-extensions.sh verify before
 | `archgate` | Проверка реализации АрхГейта | Код соответствует ЭМОГССБ-оценке, принципы воплощены |
 | `capture` | Проверка capture-candidate | UL, полнота, непротиворечивость с Pack |
 | `pack` | Проверка Package-адекватности | Проверяет 11 координат E.4.DPF.DA seed-пакета (Ф1-Ф3 артефакты): SoTA, decision-record, seed-маркер, их достаточность. Используется из `/verify pack` или `pack-creator` Шаг 4 |
-| `wp` | Приёмка рабочего продукта | Критерии done из WP context file |
+| `wp` | Проверка рабочего продукта | Критерии done из WP context file |
 | `chain` | Data flow check | Прочитаны ли downstream consumers? Контракты совпадают? (CoVe stage 3) |
 | `adversarial` | Scope & bias check | Scope определён анализом или выводом? Что НЕ прочитано? (Pre-mortem) |
 | `subsection` | Проверка подраздела руководства (SS) | 🔴 v4-lint + 🟡 нарратив/дуга/практика/аналогия (G-L) по CHECKLIST-subsection-v1.md |
@@ -87,7 +89,7 @@ bash .claude/scripts/load-extensions.sh verify before
 **Для `archgate`:**
 - Найти ЭМОГССБ-таблицу из текущей сессии (или запросить)
 - Прочитать изменённые файлы реализации
-- Прочитать DP.ARCH.001 §7 (21 принцип)
+- Прочитать DP.ARCH.001 §15 «Архитектурные принципы (2-й уровень)» (все принципы таблицы)
 - Передать sub-agent'у: файлы + таблица + принципы + чеклист archgate
 - Модель sub-agent'а: Opus
 
@@ -108,7 +110,7 @@ bash .claude/scripts/load-extensions.sh verify before
 - **Verdict**: `DPFPackageAdequacyStatus` — `admissibleForDeclaredDPFUse` / `seedOnly` / `repairBeforeDPFUse` (авто) + эскалационные `holdForPFADDecision` / `holdForCoreAmendmentDecision` / `refreshNeeded` — по координатам D1-D11, порядковая шкала 0-5 (WP-474 Ф8.1/Ф8.3, пир-сессия 2026-09-05-27)
 
 **Для `wp`:**
-- Прочитать WP context file (`{{GOVERNANCE_REPO}}/inbox/WP-{N}-*.md`)
+- Прочитать WP context file (`${IWE_GOVERNANCE_REPO:-DS-strategy}/inbox/WP-{N}-*.md`)
 - Прочитать артефакт РП
 - Передать sub-agent'у: артефакт + критерии done + чеклист wp
 - Модель sub-agent'а: по verification_class
@@ -144,7 +146,7 @@ bash .claude/scripts/load-extensions.sh verify before
 > Двухэтапная проверка: 🔴 машинная (оркестратор) → 🟡 семантическая (sub-agent). 🟢 пилот не делается агентом.
 
 **Переменные окружения:**
-- `IWE_ROOT` — корень рабочей директории (default: `$HOME/IWE`). Используется для путей к Pack и `DS-principles-curriculum`.
+- `IWE_ROOT` — корень рабочей директории (default: `${IWE_WORKSPACE:-$HOME/IWE}`). Используется для путей к Pack и `DS-principles-curriculum`.
 
 **Hotfix-исключение:** если последний коммит содержит `[hotfix]` в message — запускается только 🔴, без 🟡 (см. CHECKLIST-subsection-v1.md §«Правило»).
 
@@ -153,7 +155,7 @@ bash .claude/scripts/load-extensions.sh verify before
 - **Этап 🔴 (оркестратор, локально):**
   ```bash
   IWE_ROOT="${IWE_ROOT:-$HOME/IWE}"
-  cd "$IWE_ROOT/DS-principles-curriculum"
+  (cd "$IWE_ROOT/DS-principles-curriculum"
   PACK_FORM_089="$IWE_ROOT/PACK-personal/pack/personal-development/02-domain-entities/formalizations/PD.FORM.089-learner-rcs.md"
   # 1. Структура (A.1-A.11) + контракт Портного (B.1-B.9)
   python3 tools/v4-lint.py porter <subsection.md>
@@ -168,6 +170,7 @@ bash .claude/scripts/load-extensions.sh verify before
   grep -l "$(basename <subsection.md>)" "$IWE_ROOT/aisystant/docs" 2>/dev/null || \
     echo "F.3 WARN: файл может быть не в правильном репо"
   # F.4 (формат «Степени мастерства» — таблица, не список) проверяется вручную или в 🟡
+  )
   ```
   - Любой FAIL → verdict `FAIL` с диагностикой из stderr, sub-agent НЕ запускается
   - Все PASS → перейти к 🟡
@@ -207,11 +210,12 @@ bash .claude/scripts/load-extensions.sh verify before
 - **Этап 🔴 (оркестратор):**
   ```bash
   IWE_ROOT="${IWE_ROOT:-$HOME/IWE}"
-  cd "$IWE_ROOT/DS-principles-curriculum"
+  (cd "$IWE_ROOT/DS-principles-curriculum"
   # 1. Структурная полнота раздела (A.1-A.4, B.1-B.3, C.1-C.2)
   python3 tools/v4-lint.py section --id <section-id> specs/v4-reference/
   # 2. Связность prerequisites внутри раздела (отдельная проверка B.1-B.3, дублирует часть section)
   python3 tools/v4-lint.py prerequisites-graph --scope section --id <section-id> specs/v4-reference/
+  )
   ```
   - Любой FAIL → verdict `FAIL`
   - PASS → перейти к 🟡
@@ -241,7 +245,7 @@ bash .claude/scripts/load-extensions.sh verify before
 - **Этап 🔴 (оркестратор):**
   ```bash
   IWE_ROOT="${IWE_ROOT:-$HOME/IWE}"
-  cd "$IWE_ROOT/DS-principles-curriculum"
+  (cd "$IWE_ROOT/DS-principles-curriculum"
   PACK_FORM_089="$IWE_ROOT/PACK-personal/pack/personal-development/02-domain-entities/formalizations/PD.FORM.089-learner-rcs.md"
   GUIDE_ID="<guide-id>"   # PD.GUIDE.<N> или N (1-4)
   # 1. Структурная полнота руководства (A.1-A.5, B.1-B.4, C.1-C.3)
@@ -252,6 +256,7 @@ bash .claude/scripts/load-extensions.sh verify before
   python3 tools/v4-lint.py graph build --scope guide --id "$GUIDE_ID" --out-json /tmp/guide-graph.json specs/v4-reference/
   # 4. Pack-drift на масштабе руководства (если не прошло через cmd_guide --pack)
   python3 tools/v4-lint.py pack-drift --scope guide --id "$GUIDE_ID" --pack "$PACK_FORM_089" specs/v4-reference/
+  )
   ```
   - Любой FAIL → verdict `FAIL`
   - PASS → перейти к 🟡
@@ -291,7 +296,7 @@ Sub-agent получает промпт с заполненными данным
 | Pack-сущность | SPF pack-template + доменные принципы Pack |
 | Описание метода | SPF process/07 + Pack |
 | Код (DS) | CLAUDE.md репо + Pack-описания сервисов |
-| Архитектурное решение | DP.ARCH.001 §7 (→ используй /archgate вместо /verify) |
+| Архитектурное решение | DP.ARCH.001 §15 «Архитектурные принципы (2-й уровень)» (→ используй /archgate вместо /verify) |
 | План (WeekPlan/DayPlan) | Протоколы Open/Close |
 | Подраздел руководства (SS) | `DS-principles-curriculum/specs/v4-reference/CHECKLIST-subsection-v1.md` (v1.2+) |
 | Раздел руководства (S) | `DS-principles-curriculum/specs/v4-reference/CHECKLIST-section-v1.md` |

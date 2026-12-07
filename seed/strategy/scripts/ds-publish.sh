@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # routing: helper  called-by=roles/strategist/scripts/strategist.sh  deterministic=true
+# ds-publish version: 1
+# Version stamp (issue #1280): update.sh replaces an installed copy only when its
+# stamp is LOWER than this one. Bump N by one on every change to this file that
+# installs must receive; a copy with an equal or higher stamp is never replaced.
+# Keep the stamp line exactly in this form (no trailing text), it is parsed strictly.
 # ds-publish.sh — publish ONE local commit to origin without touching this checkout.
 #
 # Why (issue #941): scheduled roles (strategist, extractor) commit into the
@@ -10,6 +15,7 @@
 #
 # Usage:
 #   ds-publish.sh <repo-dir> <priority> [--reason TEXT] [--from-commit SHA] [--branch NAME]
+#                 [--exact-commit SHA] [--run-id ID]
 #     <priority>      normal | high (kept for the callers' contract; not used to reorder anything)
 #     --reason TEXT   shown in the output only
 #     --from-commit   the single commit to publish (default: HEAD of <repo-dir>)
@@ -17,12 +23,19 @@
 #                     copy (a worktree on a local-only branch such as strategist/<scenario>-<id>
 #                     or session-isolate/<agent>-<session>) passes the branch it was created
 #                     from: origin has no branch named after the copy.
+#     --exact-commit  issue #1230: lib/publish-gate.sh::publish_commit() always passes this
+#                     with the same value as --from-commit (this script only ever publishes
+#                     one commit, never a range) -- accepted and asserted equal, never changes
+#                     behaviour. A mismatch means the caller's contract drifted; fail loud.
+#     --run-id ID     issue #1230: correlates one run's messages in the notification queue;
+#                     shown in the output, not otherwise used by this script.
 #
 # Behaviour:
 #   - target branch = --branch NAME when given; otherwise the branch currently checked out in
 #     <repo-dir> (origin/HEAD, then main, when HEAD is detached); a target that origin does
 #     not have is a fetch failure (exit 1), never a new branch on origin;
-#   - a commit already on origin (same SHA or an equivalent patch) is a successful no-op;
+#   - a commit already on origin (an ancestor of the tip, or an equivalent patch whose paths are
+#     still identical on the tip: a reverted patch does not count) is a successful no-op;
 #   - if origin moved between fetch and push, the commit is replayed on the new tip
 #     (up to 3 attempts); never a force push;
 #   - your working tree, index and HEAD are never modified.
@@ -41,7 +54,7 @@ MAX_ATTEMPTS=3
 die() { echo "ds-publish: $1" >&2; exit "${2:-1}"; }
 
 usage() {
-  echo "usage: ds-publish.sh <repo-dir> <priority: normal|high> [--reason TEXT] [--from-commit SHA] [--branch NAME]" >&2
+  echo "usage: ds-publish.sh <repo-dir> <priority: normal|high> [--reason TEXT] [--from-commit SHA] [--branch NAME] [--exact-commit SHA] [--run-id ID]" >&2
   exit 1
 }
 
@@ -56,11 +69,13 @@ is_branch_name() {
 REPO="$1"; PRIORITY="$2"; shift 2
 case "$PRIORITY" in normal|high) ;; *) usage ;; esac
 
-REASON=""; FROM_COMMIT=""; TARGET_BRANCH=""
+REASON=""; FROM_COMMIT=""; TARGET_BRANCH=""; EXACT_COMMIT=""; RUN_ID=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --reason)      [ "$#" -ge 2 ] || usage; REASON="$2"; shift 2 ;;
-    --from-commit) [ "$#" -ge 2 ] || usage; FROM_COMMIT="$2"; shift 2 ;;
+    --reason)       [ "$#" -ge 2 ] || usage; REASON="$2"; shift 2 ;;
+    --from-commit)  [ "$#" -ge 2 ] || usage; FROM_COMMIT="$2"; shift 2 ;;
+    --exact-commit) [ "$#" -ge 2 ] || usage; EXACT_COMMIT="$2"; shift 2 ;;
+    --run-id)       [ "$#" -ge 2 ] || usage; RUN_ID="$2"; shift 2 ;;
     --branch)
       [ "$#" -ge 2 ] || usage
       is_branch_name "$2" || { echo "ds-publish: --branch: not a branch name: '$2'" >&2; usage; }
@@ -75,6 +90,15 @@ git -C "$REPO" remote get-url origin >/dev/null 2>&1 || die "$REPO has no remote
 SHA=$(git -C "$REPO" rev-parse --verify --quiet "${FROM_COMMIT:-HEAD}^{commit}") \
   || die "commit '${FROM_COMMIT:-HEAD}' not found in $REPO"
 
+# --exact-commit never carries different information than --from-commit today (this script
+# only ever replays one commit); a mismatch means publish-gate.sh's contract drifted.
+if [ -n "$EXACT_COMMIT" ]; then
+  EXACT_SHA=$(git -C "$REPO" rev-parse --verify --quiet "${EXACT_COMMIT}^{commit}") \
+    || die "--exact-commit: commit '$EXACT_COMMIT' not found in $REPO"
+  [ "$EXACT_SHA" = "$SHA" ] \
+    || die "--exact-commit ($EXACT_SHA) does not match --from-commit ($SHA)"
+fi
+
 if [ "$(git -C "$REPO" rev-list --parents -n 1 "$SHA" | wc -w | tr -d ' ')" -gt 2 ]; then
   die "$SHA is a merge commit; only single commits are published" 2
 fi
@@ -87,7 +111,7 @@ else
   BRANCH="${BRANCH:-main}"
 fi
 
-echo "ds-publish: ${SHA:0:12} -> origin/$BRANCH${REASON:+ ($REASON)}"
+echo "ds-publish: ${SHA:0:12} -> origin/$BRANCH${REASON:+ ($REASON)}${RUN_ID:+ [run=$RUN_ID]}"
 
 WORK_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ds-publish.XXXXXX" 2>/dev/null || mktemp -d) || die "cannot create a temp directory"
 WORKTREE="$WORK_ROOT/wt"
@@ -112,8 +136,19 @@ fi
 
 already_published() {
   git -C "$REPO" merge-base --is-ancestor "$SHA" "$TIP" 2>/dev/null && return 0
-  # `git cherry` marks an equivalent patch already upstream with "-".
   git -C "$REPO" rev-parse --verify --quiet "$SHA^" >/dev/null || return 1
+  # Not an ancestor: published only when an EQUIVALENT patch is on origin (`git cherry` marks it
+  # with "-") AND the tree still carries it: every path the commit touches is identical (mode and
+  # blob) on the tip. The patch alone is not enough: it may have been reverted on origin since;
+  # the tree alone is not enough either: two independent commits can converge on the same content.
+  local path seen=0 paths_match=1
+  while IFS= read -r -d '' path; do
+    seen=1
+    [ "$(git -C "$REPO" ls-tree -r "$SHA" -- "$path" 2>/dev/null)" = "$(git -C "$REPO" ls-tree -r "$TIP" -- "$path" 2>/dev/null)" ] || { paths_match=0; break; }
+  done < <(git -C "$REPO" diff-tree -r -z --no-renames --no-commit-id --name-only "$SHA^" "$SHA")
+  # A commit that changes no tree has nothing to deliver.
+  [ "$seen" -eq 0 ] && return 0
+  [ "$paths_match" -eq 1 ] || return 1
   git -C "$REPO" cherry "$TIP" "$SHA" "$SHA^" 2>/dev/null | grep -q '^-'
 }
 

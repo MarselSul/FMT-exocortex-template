@@ -21,7 +21,6 @@ day-open-llm-fill.py — WP-356: per-section LLM-заполнение PENDING-м
 
 import argparse
 import glob
-from html.parser import HTMLParser
 import json
 import os
 import re
@@ -34,6 +33,7 @@ import yaml
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+from dayplan_sections import _DetailsSections, mask_code as _mask_code, section_body, section_heading  # noqa: E402
 from wp_inbox import wp_card_paths  # noqa: E402 — lib path set above
 
 DEFAULT_PROXY_URL = "http://localhost:18765"
@@ -177,26 +177,20 @@ def rebuild_compact_dashboard(text: str) -> str:
     """
     lines = text.split("\n")
 
-    # 1. Собрать топ-7 строк-РП из таблицы 'План на сегодня'
+    # 1. Collect the top-7 WP rows from the 'План на сегодня' table
     plan_rows = []
-    in_plan = False
-    for ln in lines:
-        if "План на сегодня" in ln:
-            in_plan = True
-            continue
-        if not in_plan:
-            continue
+    for ln in section_body(text, "plan_today").splitlines():
         s = ln.strip()
         if s.startswith("|") and "**" in s and "🚦" not in s:
             plan_rows.append(s)
             if len(plan_rows) >= 7:
                 break
         elif plan_rows and not s.startswith("|"):
-            break  # таблица закончилась (Бюджет дня / пустая строка / </details>)
+            break  # the table ended (Day budget / empty line / </details>)
     if not plan_rows:
         return text
 
-    # 2. Компактные строки: | флаг | # краткое-название |
+    # 2. Compact rows: | flag | # short-name |
     compact = ["**Сегодня (топ-7 по приоритету):**"]
     for row in plan_rows:
         cols = [c.strip() for c in row.strip("|").split("|")]
@@ -208,7 +202,7 @@ def rebuild_compact_dashboard(text: str) -> str:
             short = short[:57] + "…"
         compact.append(f"| {flag} | {num} {short} |")
 
-    # 3. Заменить старый подблок РП внутри Compact Dashboard на compact
+    # 3. Replace the old WP sub-block inside the Compact Dashboard with the compact one
     out = []
     in_dash = False
     skipping = False
@@ -231,7 +225,7 @@ def rebuild_compact_dashboard(text: str) -> str:
             if s == "":
                 skipping = False
                 out.append(ln)
-            continue  # пропускаем старые строки таблицы
+            continue  # skip the old table rows
         out.append(ln)
     return "\n".join(out)
 
@@ -245,7 +239,7 @@ def _dashboard_today_iso() -> str:
     try:
         from zoneinfo import ZoneInfo
         now = datetime.now(ZoneInfo("Europe/Moscow"))
-    except Exception:  # noqa: BLE001 — zoneinfo нет → Москва = UTC+3 (без DST с 2014)
+    except Exception:  # noqa: BLE001 — no zoneinfo → Moscow = UTC+3 (no DST since 2014)
         from datetime import timedelta
         now = datetime.now(timezone.utc) + timedelta(hours=3)
     return now.date().isoformat()
@@ -260,7 +254,7 @@ def _strip_panel_block(text: str, begin: str, end: str) -> str:
     if stop == -1:
         return text
     stop += len(end)
-    after = stop + 1 if text[stop:stop + 1] == "\n" else stop  # съесть хвостовой \n
+    after = stop + 1 if text[stop:stop + 1] == "\n" else stop  # consume the trailing \n
     return text[:start] + text[after:]
 
 
@@ -269,99 +263,6 @@ GATE_METRICS_SCRIPT = os.path.join(
 )
 GATE_SECTION_BEGIN = "<summary><b>Gate-метрики"
 GATE_SECTION_END = "</details>"
-
-def _mask_fenced_code(text: str) -> str:
-    """Hide Markdown code from HTML parsing while preserving every text offset."""
-    fence = ""
-    output = []
-    for line in text.splitlines(keepends=True):
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
-        masked = bool(fence or marker)
-        if marker:
-            token, tail = marker.groups()
-            if not fence:
-                fence = token
-            elif token[0] == fence[0] and len(token) >= len(fence) and not tail.strip():
-                fence = ""
-        output.append(re.sub(r"[^\r\n]", " ", line) if masked else line)
-    return "".join(output)
-
-
-class _DetailsSections(HTMLParser):
-    """Locate matched details/summary boundaries; comments and code are inert."""
-
-    def __init__(self, text: str):
-        super().__init__()
-        self.text = text
-        self.line_offsets = [0]
-        for line in text.splitlines(keepends=True):
-            self.line_offsets.append(self.line_offsets[-1] + len(line))
-        self.stack = []
-        self.openers = []
-        self.summary = None
-        self.sections = []
-        self.code_tags = []
-        self.code_start = None
-        self.code_spans = []
-
-    def _text_offset(self):
-        line, column = self.getpos()
-        return self.line_offsets[line - 1] + column
-
-    def handle_starttag(self, tag, attrs):
-        if tag in {"pre", "code"}:
-            if not self.code_tags:
-                self.code_start = self._text_offset()
-            self.code_tags.append(tag)
-            return
-        if self.code_tags:
-            return
-        if tag == "details":
-            section = {"start": self._text_offset(), "title_parts": []}
-            self.stack.append(section)
-            self.openers.append(section)
-        elif tag == "summary" and self.stack and "summary_end" not in self.stack[-1]:
-            self.summary = self.stack[-1]
-
-    def handle_data(self, data):
-        if self.summary is not None and not self.code_tags:
-            self.summary["title_parts"].append(data)
-
-    def handle_endtag(self, tag):
-        if self.code_tags:
-            if tag == self.code_tags[-1]:
-                self.code_tags.pop()
-                if not self.code_tags:
-                    self.code_spans.append((self.code_start, self.text.find(">", self._text_offset()) + 1))
-            return
-        if tag == "summary" and self.summary is not None:
-            self.summary["summary_end"] = self.text.find(">", self._text_offset()) + 1
-            self.summary["title"] = "".join(self.summary["title_parts"]).strip()
-            self.summary = None
-        elif tag == "details" and self.stack:
-            section = self.stack.pop()
-            if "summary_end" in section:
-                section["body_end"] = self._text_offset()
-                section["end"] = self.text.find(">", self._text_offset()) + 1
-                self.sections.append(section)
-
-
-def _mask_code(text: str) -> str:
-    visible = _mask_fenced_code(text)
-    visible = re.sub(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)",
-                     lambda match: re.sub(r"[^\r\n]", " ", match.group()), visible, flags=re.DOTALL)
-    parser = _DetailsSections(visible)
-    parser.feed(visible)
-    if parser.code_tags:
-        parser.code_spans.append((parser.code_start, len(visible)))
-    parts = []
-    offset = 0
-    for start, end in parser.code_spans:
-        parts.extend([visible[offset:start], re.sub(r"[^\r\n]", " ", visible[start:end])])
-        offset = end
-    parts.append(visible[offset:])
-    return "".join(parts)
-
 
 def _parse_details(text: str) -> _DetailsSections:
     visible = _mask_code(text)
@@ -436,17 +337,17 @@ def inject_panel_tile(text: str) -> str:
         from dashboard_render import (
             PANEL_BEGIN, PANEL_END, read_dashboard_snapshot, render_dashboard_panel_block,
         )
-    except Exception:  # noqa: BLE001 — dashboard-модули недоступны → тайл просто не показываем
+    except Exception:  # noqa: BLE001 — dashboard modules unavailable → simply do not show the tile
         print("[inject_panel_tile] dashboard-модули недоступны — тайл пропущен", file=sys.stderr)
         return text
 
     marker = "---END-COMPACT-DASHBOARD---"
     if marker not in text:
-        return text  # нет дашборда (необычный scaffold) — некуда врезать
+        return text  # no dashboard (unusual scaffold) — nowhere to insert
 
     try:
         snapshot = read_dashboard_snapshot(_fault_profile_workspace())
-    except Exception:  # noqa: BLE001 — PD-dashboard недоступен → тайл пропускаем, день не валим
+    except Exception:  # noqa: BLE001 — PD dashboard unavailable → skip the tile, do not fail the day
         print("[inject_panel_tile] чтение PD-dashboard не удалось — тайл пропущен", file=sys.stderr)
         return text
 
@@ -735,7 +636,7 @@ def fill_world_lens_inplace(chunk: dict, weekplan: str, active_wps: str,
     lens_indices = [i for i, line in enumerate(_mask_code("".join(chunk["lines"])).splitlines())
                     if line.startswith("**Вывод:**") and "<!-- PENDING" in line]
     if not lens_indices:
-        return False  # deterministic «нет данных» Вывод from the scaffold — nothing to fill
+        return False  # deterministic "no data" conclusion from the scaffold — nothing to fill
     if len(lens_indices) != 1:
         raise ValueError("World lens is ambiguous; original PENDING retained")
     lens_idx = lens_indices[0]
@@ -768,10 +669,23 @@ def fill_world_lens_inplace(chunk: dict, weekplan: str, active_wps: str,
 
 
 def is_today_plan_section(header: str, content: str) -> bool:
-    return (
-        "План на сегодня" in content or "today_plan" in content.lower()
-        or "План на сегодня" in header or "today_plan" in header.lower()
-    )
+    visible = _mask_code(content)
+    if re.search(r"<!--\s*PENDING:\s*today_plan\b", visible, re.I):
+        return True
+    heading = section_heading("plan_today")
+    if header.lstrip().startswith("#"):
+        return bool(heading.fullmatch(header) or re.fullmatch(r"#{1,6}\s+today_plan\s*", header, re.I))
+    if heading.fullmatch(header):
+        return True
+    for line in visible.splitlines():
+        line = line.strip()
+        if not line or re.fullmatch(r"<details(?:\s+open)?>", line, re.I):
+            continue
+        if line.lower().startswith("<summary"):
+            return bool(heading.fullmatch(line))
+        break
+    return bool(re.search(r"^\s*(?:<!--\s*PENDING:\s*)?today_plan\b", visible, re.I | re.M))
+
 
 
 def warn_today_plan_placeholders(text: str) -> None:
@@ -797,7 +711,7 @@ def fill_chunk(chunk: dict, weekplan: str, active_wps: str, calendar: str,
                fault_profile: str = "",
                fleeting_notes: str = "") -> str:
     header = chunk["header"]
-    content = "".join(chunk["lines"][1:])  # без заголовка
+    content = "".join(chunk["lines"][1:])  # without the header
 
     # Consolidated prompt with JSON facts for today_plan.
     # `header` is usually the bare "<details>"/"<details open>" tag (chunking
@@ -882,7 +796,7 @@ def main() -> None:
             filled_chunks.append(chunk)
             continue
         # World section: targeted single-line lens fill, list stays byte-identical
-        # (Ф32 п.1 — the generic whole-chunk path lost the scaffold's news list).
+        # (Phase 32 item 1 — the generic whole-chunk path lost the scaffold's news list).
         if is_world_chunk(chunk):
             try:
                 if fill_world_lens_inplace(chunk, weekplan, active_wps,
@@ -955,11 +869,11 @@ def main() -> None:
         result_lines.extend(chunk["lines"])
     result = "".join(result_lines)
 
-    # WP-5 Ф 2026-06-11 П1: Compact Dashboard — топ-7 из готового плана, не sweep
+    # WP-5 Phase 2026-06-11 item 1: Compact Dashboard — top-7 from the ready plan, not a sweep
     result = rebuild_compact_dashboard(result)
-    # WP-417 Ф3.4: тайл табло за вчера — ПОСЛЕ rebuild (иначе он сотрёт блок), локально
+    # WP-417 Phase 3.4: yesterday's dashboard tile — AFTER rebuild (otherwise it would wipe the block), locally
     result = inject_panel_tile(result)
-    # Gate-метрики: заменить тело секции реальным выводом gate-metrics.sh (только Mac)
+    # Gate metrics: replace the section body with the real output of gate-metrics.sh (Mac only)
     result = inject_gate_metrics(result)
     # Inspect the actual output after all local post-processing.
     # A failed LLM call can also leave the original scaffold table in this output.

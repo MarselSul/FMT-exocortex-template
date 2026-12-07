@@ -21,6 +21,7 @@ Commands are passed to the hook as data, nothing is executed.
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,7 @@ CASES = [
     ('обычная команда', 'ls -la', 0, None),
     ('git add конкретных путей', 'git add a.txt b.txt', 0, None),
     ('git push --force-with-lease', 'git push --force-with-lease origin main', 0, None),
+    ('#1010: literal printf feeds shell stdin', "printf '%s\\n' 'rm -rf /important' | sh", 2, '.claude/bin/guarded-rm'),
     ('git clean -n', 'git clean -n', 0, None),
     ('пустая команда: нечего разбирать, вход отклоняется', '', 2, None),
     ('второй git add -A', 'git add one; git add -A', 2, 'git add -A'),
@@ -85,7 +87,9 @@ CASES = [
     ('Codex r3: апостроф в теле heredoc не прячет git после', "git add one; cat <<'EOF'\nDon't panic.\nEOF\ngit add -A", 2, 'git add -A'),
     ('command --help git add -A: консервативно блокируется', 'command --help git add -A', 2, None),
     ('апостроф в комментарии не прячет git после', "# don't\ngit add -A", 2, 'git add -A'),
-    ('экранированная ; делит, как в v8 (консервативно)', 'echo a\\; git add -A', 2, 'git add -A'),
+    ('экранированная ; буквальна, как в bash: echo печатает текст', 'echo a\\; git add -A', 0, None),
+    ('eval перечитывает экранированную ;', 'eval echo a\\; git add -A', 2, 'git add -A'),
+    ('экранированная ; в имени не прячет ключ', 'git add a\\;b -A', 2, 'git add -A'),
     ('экранированная кавычка не прячет git после', "echo it\\'s; git add -A", 2, 'git add -A'),
     ('nice -n 5 git', 'nice -n 5 git push --force origin', 2, 'git push --force'),
     ('вложенные обёртки sudo env git', 'sudo env GIT_TRACE=1 git add -A', 2, 'git add -A'),
@@ -122,6 +126,153 @@ CASES = [
     ('строка git в теле heredoc для python — данные (WP-545)', "python - <<EOF\nprint('git add -A')\ngit add -A\nEOF", 0, None),
     ('после тела heredoc — снова команды', "cat > f.md <<'EOF'\ntext\nEOF\ngit add -A", 2, 'git add -A'),
     ('тело heredoc для bash — команды', "bash <<'EOF'\ngit push --force origin\nEOF", 2, 'git push --force'),
+    ('bash heredoc без пробела', 'bash<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('sh heredoc без пробела', 'sh<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('zsh heredoc без пробела', 'zsh<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('ksh heredoc без пробела', 'ksh<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('dash heredoc без пробела', 'dash<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('quoted bash heredoc без пробела', "'bash'<<EOF\nrm -rf /important\nEOF", 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('double quoted bash heredoc без пробела', '"bash"<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('абсолютный bash heredoc без пробела', '/bin/bash<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('Windows bash.exe heredoc без пробела', 'bash.exe<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('bash heredoc с quoted delimiter без пробела', "bash<<'EOF'\nrm -rf /important\nEOF", 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('bash heredoc с tab strip без пробела', 'bash<<-EOF\n\trm -rf /important\n\tEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('env bash heredoc без пробела', 'env bash<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('command bash heredoc без пробела', 'command bash<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('sudo bash heredoc без пробела', 'sudo bash<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('ssh host bash heredoc без пробела', 'ssh host bash<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('bash heredoc через продолжение строки', 'bash\\\n<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('bash heredoc внутри группы', '(bash<<EOF\nrm -rf /important\nEOF\n)', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('heredoc после группы с quoted bash', '("bash")<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('heredoc после группы с абсолютным bash', '(/bin/bash)<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('heredoc после группы с sh', '(sh)<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('heredoc после группы с env bash', '(env bash)<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('heredoc после brace-группы с bash', '{ bash; }<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('heredoc после brace-группы с sh', '{ sh; }<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('heredoc после многострочной brace-группы с bash', '{\nbash\n}<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('psql heredoc без пробела', 'psql<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('quoted psql heredoc без пробела', "'psql'<<SQL\nDROP TABLE t;\nSQL", 2, 'DROP/TRUNCATE'),
+    ('heredoc после группы с psql', '(psql)<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('heredoc после группы с quoted psql', '("psql")<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('heredoc после brace-группы с psql', '{ psql; }<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('Windows psql.exe heredoc без пробела', 'psql.exe<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('mysql heredoc без пробела с удалением таблицы', 'mysql<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('heredoc после группы с абсолютным mysql', '(/usr/bin/mysql)<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('sqlite3 heredoc без пробела с удалением таблицы', 'sqlite3<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('mysql heredoc с пробелом также под защитой', 'mysql <<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('sqlite3 heredoc с пробелом также под защитой', 'sqlite3 <<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('cat heredoc рядом с bash: тело остаётся данными', 'cat <<EOF; bash -c true\nrm -rf /important\nEOF', 0, None),
+    ('cat с аргументом bash перед heredoc: тело остаётся данными', 'cat bash<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('cat с quoted аргументом bash перед heredoc: тело остаётся данными', 'cat "bash" <<EOF\nrm -rf /important\nEOF', 0, None),
+    ('cat в группе после heredoc: тело остаётся данными', '(cat)<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('cat в многострочной группе после heredoc: тело остаётся данными', '{\ncat\n}<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('if then bash fi с heredoc', 'if true; then bash; fi<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('if then cat fi с heredoc: тело остаётся данными', 'if true; then cat; fi<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('многострочный if then bash fi с heredoc', 'if true; then\nbash\nfi<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('многострочный if then cat fi: тело остаётся данными', 'if true; then\ncat\nfi<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('вложенный if с bash перед внутренним cat', 'if true; then bash; if true; then cat; fi; fi<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('предыдущий bash не относится к if с cat', 'bash -c true; if true; then cat; fi<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('for do bash done с heredoc', 'for i in 1; do bash; done<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('for do cat done: тело остаётся данными', 'for i in 1; do cat; done<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('while do bash done с heredoc', 'while :; do bash; break; done<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('while do cat done: тело остаётся данными', 'while :; do cat; break; done<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('case bash esac с heredoc', 'case x in x) bash;; esac<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('case cat esac: тело остаётся данными', 'case x in x) cat;; esac<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('until do bash done с heredoc', 'until false; do bash; break; done<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('select do bash done с heredoc', 'select x in one; do bash; break; done<<EOF\n1\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('многострочный for do bash done с heredoc', 'for i in 1; do\nbash\ndone<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('многострочный case bash esac с heredoc', 'case x in\nx) bash;;\nesac<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('for со словом bash в списке и cat: данные', 'for i in bash; do cat; done<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('case со словом bash в шаблоне и cat: данные', 'case bash in bash) cat;; esac<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('while с printf bash и cat: данные', 'while printf bash >/dev/null; do cat; break; done<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('недостижимая ветка bash: консервативный отказ', 'if false; then bash; else cat; fi<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('for do psql done с heredoc', 'for i in 1; do psql; done<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('case psql esac с heredoc', 'case x in x) psql;; esac<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('for do sqlite3 done с heredoc', 'for i in 1; do sqlite3 :memory:; done<<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('for со словом psql в списке и cat: SQL-данные', 'for i in psql; do cat; done<<SQL\nDROP TABLE t;\nSQL', 0, None),
+    ('case со словом psql в шаблоне и cat: SQL-данные', 'case psql in psql) cat;; esac<<SQL\nDROP TABLE t;\nSQL', 0, None),
+    ('if test bash затем cat: слово bash не вызов', 'if test bash; then cat; fi<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('if command -v bash затем cat: поиск не вызов', 'if command -v bash; then cat; fi<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('while test bash затем cat: слово bash не вызов', 'while test bash; do cat; break; done<<EOF\nrm -rf /important\nEOF', 0, None),
+    ('префиксный heredoc перед bash', '<<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('префиксный heredoc fd 0 перед bash', '0<<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('префиксный heredoc перед env bash', '<<EOF env bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('префиксный heredoc перед psql', '<<SQL psql\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('assignment перед префиксным bash heredoc', 'FOO=x <<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('assignment и fd перед префиксным bash heredoc', 'FOO=x 0<<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('output redirect перед префиксным bash heredoc', '2>/dev/null <<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('assignment перед префиксным psql heredoc', 'FOO=x <<SQL psql\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('два assignment и fd перед bash', 'A=1 B=2 0<<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('assignment и redirect перед fd 0 bash', 'A=1 2>/dev/null 0<<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('env перед префиксным bash', 'env <<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('env assignment перед префиксным bash', 'env A=1 <<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('sudo перед префиксным bash', 'sudo -u nobody <<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('assignment перед env bash', 'A=1 <<EOF env bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('assignment и fd перед psql', 'A=1 0<<SQL psql\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('quoted bash после assignment и heredoc', "A=1 <<EOF 'bash'\nrm -rf /important\nEOF", 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('quoted path bash после assignment и heredoc', 'A=1 <<EOF "/bin/bash"\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('quoted psql после redirect и heredoc', '2>/dev/null <<SQL "psql"\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('env assignment перед sqlite3 heredoc', 'env A=1 <<SQL sqlite3 :memory:\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('префиксный heredoc перед cat: данные', '<<EOF cat\nrm -rf /important\nEOF', 0, None),
+    ('cat с heredoc и поздним аргументом bash: данные', 'cat <<EOF bash\nrm -rf /important\nEOF', 0, None),
+    ('assignment и cat с поздним аргументом bash: данные', 'FOO=x cat <<EOF bash\nrm -rf /important\nEOF', 0, None),
+    ('output redirect и cat с поздним bash: данные', '2>/dev/null cat <<EOF bash\nrm -rf /important\nEOF', 0, None),
+    ('assignment перед префиксным cat: данные', 'A=1 <<EOF cat\nrm -rf /important\nEOF', 0, None),
+    ('redirect перед префиксным cat: данные', '2>/dev/null <<EOF cat\nrm -rf /important\nEOF', 0, None),
+    ('env assignment перед префиксным cat: данные', 'env A=1 <<EOF cat\nrm -rf /important\nEOF', 0, None),
+    ('sudo перед префиксным cat: данные', 'sudo -u nobody <<EOF cat\nrm -rf /important\nEOF', 0, None),
+    ('assignment и cat с поздним psql: SQL-данные', 'A=1 cat <<SQL psql\nDROP TABLE t;\nSQL', 0, None),
+    ('env assignment и cat с поздним bash: данные', 'env A=1 cat <<EOF bash\nrm -rf /important\nEOF', 0, None),
+    ('sudo и cat с поздним bash: данные', 'sudo -u nobody cat <<EOF bash\nrm -rf /important\nEOF', 0, None),
+    ('fd 2 heredoc для bash: консервативный отказ', '2<<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('позиционный 2 перед stdin bash', 'bash -s 2 <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('позиционный 1 перед stdin bash', 'bash -s 1 <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('позиционный 22 перед stdin bash', 'bash -s 22  <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('позиционный 0 перед stdin bash', 'bash -s 0 <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('позиционный 2 и quoted delimiter', "bash -s 2 <<'EOF'\nrm -rf /important\nEOF", 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('позиционный 2 после prefix redirect', '2>/dev/null bash -s 2 <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('stderr merge перед stdin bash', 'bash 2>&1 <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('both streams redirect перед stdin bash', 'bash &>/dev/null <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('both streams append перед stdin bash', 'bash &>>/dev/null <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('clobber redirect перед stdin bash', 'bash >|/dev/null <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('stdout dup перед stdin bash', 'bash >&2 <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('stderr merge adjacent перед stdin bash', 'bash 2>&1<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('stdin dup перед heredoc bash', 'bash 2<&1 <<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('stderr merge перед prefix stdin bash', '2>&1 <<EOF bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('fd 2 adjacent для bash: консервативный отказ', 'bash -s 2<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('fd 1 adjacent для bash: консервативный отказ', 'bash -s 1<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('fd 0 adjacent подаёт stdin в bash', 'bash -s 0<<EOF\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('номер порта psql перед stdin SQL', 'psql -p 5432 <<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('номер порта mysql перед stdin SQL', 'mysql --port 3306 <<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('номер порта psql и quoted delimiter', "psql -p 5432 <<'SQL'\nDROP TABLE t;\nSQL", 2, 'DROP/TRUNCATE'),
+    ('номер базы sqlite3 перед stdin SQL', 'sqlite3 2 <<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('номер порта psql после prefix redirect', 'A=1 2>/dev/null psql -p 5432 <<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('stderr merge перед stdin psql', 'psql 2>&1 <<SQL\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('номер порта ssh перед stdin shell', 'ssh -p 22 <<EOF host\ngit clean -fdx\nEOF', 2, 'git clean'),
+    ('stderr merge перед stdin ssh', 'ssh host 2>&1 <<EOF\ngit clean -fdx\nEOF', 2, 'git clean'),
+    ('номер порта ssh и tab перед heredoc', 'ssh -p 22\t<<-EOF host\n\tgit clean -fdx\n\tEOF', 2, 'git clean'),
+    ('quoted semicolon в prefix env не завершает shell', "<<EOF env A='x;y' bash\nrm -rf /important\nEOF", 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('quoted pipe в prefix env не завершает shell', "<<EOF env A='x|y' bash\nrm -rf /important\nEOF", 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('quoted ampersand в prefix env не завершает shell', '<<EOF env A="x&y" bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('cat pipe передаёт тело bash', 'cat <<EOF | bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('cat pipe передаёт тело psql', 'cat <<SQL | psql\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('tee pipe передаёт тело bash', 'tee /dev/null <<EOF | bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('cat pipe через data stage передаёт тело bash', 'cat <<EOF | cat | bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('cat pipe через env передаёт тело bash', 'cat <<EOF | env bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('cat pipe and передаёт тело bash', 'cat <<EOF |& bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('cat pipe через cat: тело данные', 'cat <<EOF | cat\nrm -rf /important\nEOF', 0, None),
+    ('cat рядом с отдельным bash: тело данные', 'cat <<EOF; bash -c true\nrm -rf /important\nEOF', 0, None),
+    ('fd 2 затем stdin dup: тело bash', '2<<EOF bash <&2\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('fd 2 затем явный stdin dup: тело bash', '2<<EOF bash 0<&2\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('fd 2 затем stdin dup перед shell', '2<<EOF 0<&2 bash\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('fd 3 затем stdin dup: тело SQL', '3<<SQL psql 0<&3\nDROP TABLE t;\nSQL', 2, 'DROP/TRUNCATE'),
+    ('fd 3 через fd 2 затем stdin: тело bash', 'bash 3<<EOF 2<&3 0<&2\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('fd 2 через fd 3 затем stdin: тело bash', 'bash 2<<EOF 3<&2 0<&3\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('fd 2 затем stdin через output dup: тело bash', 'bash 2<<EOF 0>&2\nrm -rf /important\nEOF', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('fd 3 через fd 2 затем stdin: текст cat данные', 'cat 3<<EOF 2<&3 0<&2\nrm -rf /important\nEOF', 0, None),
+    ('fd 2 для cat: тело данные', '2<<EOF cat\nrm -rf /important\nEOF', 0, None),
+    ('cat heredoc с SQL-текстом остаётся данными', 'cat <<SQL\nDROP TABLE t;\nSQL', 0, None),
+    ('<< внутри многострочной кавычки не скрывает следующую команду', "echo 'bash\\\n<<EOF'\nrm -rf /important\nEOF", 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
     ('тело heredoc для ssh — команды', 'ssh host <<EOF\ngit clean -fdx\nEOF', 2, 'git clean'),
     ('незавершённый heredoc — разбирается как команды', 'cat <<EOF\ngit add -A', 2, 'git add -A'),
     ('два heredoc, один для bash — оба разбираются', 'cat <<A; bash <<B\nx\nA\ngit add -A\nB', 2, 'git add -A'),
@@ -135,6 +286,46 @@ CASES = [
     ('ssh с командой строкой', 'ssh build-host "rm -rf /srv/data"', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
     ('docker exec rm -rf', 'docker exec c1 rm -rf /data', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
     ('bash -c со строкой', 'bash -c "rm -rf /important"', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('bash -o перед -c', 'bash -o pipefail -c "rm -rf /important"', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('bash -o перед -c с данными', "bash -o pipefail -c 'printf \"%s\" \"rm -rf /important\"'", 0, None),
+    ('bash -O перед -c', 'bash -O extglob -c "rm -rf /important"', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('bash -c -- перед строкой', 'bash -c -- "rm -rf /important"', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('bash в кавычках с heredoc', "'bash' <<EOF\nrm -rf /important\nEOF", 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('верхнеуровневый cd с пробелом', ' cd /important', 2, 'cd'),
+    ('регистр RM на macOS/Windows', 'RM -rf /important', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('регистр абсолютного пути на macOS/Windows', '/BIN/RM -rf /important', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('-- завершает ключи rm', 'rm -r -- -f', 0, None),
+    ('-- внутри имени цели не завершает ключи rm', 'rm -r "/tmp/absent -- marker" -f /tmp/also-absent', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('-rf до -- по-прежнему блокируется', 'rm -rf -- -f', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
+    ('-- завершает ключи git rm', 'git rm -r -- -f', 0, None),
+    ('-- внутри имени цели не завершает ключи git rm', 'git rm -r "path -- marker" -f victim', 2, 'git rm'),
+    ('git clean -nd только просмотр', 'git clean -nd', 0, None),
+    ('git clean --dry-run -fdx только просмотр', 'git clean --dry-run -fdx', 0, None),
+    ('git clean без ключей может удалять при clean.requireForce=false', 'git -c clean.requireForce=false clean', 2, 'git clean'),
+    ('git clean -e при clean.requireForce=false тоже удаляет', 'git -c clean.requireForce=false clean -e keep', 2, 'git clean'),
+    ('git clean без -f после --no-dry-run', 'git clean -n --no-dry-run', 2, 'git clean'),
+    ('git clean без -f после --dry-run --no-dry-run', 'git clean --dry-run --no-dry-run', 2, 'git clean'),
+    ('git clean -e потребляет --no-dry-run как шаблон', 'git clean -e --no-dry-run -n', 0, None),
+    ('git clean: просмотр не скрывает следующий delete', 'git clean -nd; git clean -fdx', 2, 'git clean'),
+    ('git clean: --dry-run как аргумент -e не просмотр', 'git clean -fdx -e --dry-run', 2, 'git clean'),
+    ('git clean: -n как аргумент -e не просмотр', 'git clean -fdx -e -n', 2, 'git clean'),
+    ('git clean: --dry-run как значение --exclude не просмотр', 'git clean -fdx --exclude --dry-run', 2, 'git clean'),
+    ('git clean: -n как значение последнего -e в кластере', 'git clean -fdx -fe -n', 2, 'git clean'),
+    ('git clean: --dry-run как значение последнего -e в кластере', 'git clean -fxe --dry-run', 2, 'git clean'),
+    ('git clean: значение прицеплено к -e в кластере', 'git clean -fen', 2, 'git clean'),
+    ('git clean: сокращение --exclude потребляет -n', 'git clean -fdx --ex -n', 2, 'git clean'),
+    ('git clean: сокращение --force удаляет', 'git clean --fo', 2, 'git clean'),
+    ('git clean: сокращение --dry-run только просмотр', 'git clean -fdx --dry-r', 0, None),
+    ('git clean: --no-dry-run отменяет прежний -n', 'git clean -n --no-dry-run -fdx', 2, 'git clean'),
+    ('git clean: -X удаляет ignored', 'git clean -X', 2, 'git clean'),
+    ('git clean: длинный --dir удаляет', 'git clean --dir', 2, 'git clean'),
+    ('git clean: длинный --ignored удаляет', 'git clean --ignored', 2, 'git clean'),
+    ('git clean: длинный --ignored-only удаляет', 'git clean --ignored-only', 2, 'git clean'),
+    ('git clean: long flags с удалением', 'git clean --force --dir', 2, 'git clean'),
+    ('git clean: исключение перед настоящим -n', 'git clean -fdx -e cache -n', 0, None),
+    ('GIT clean на регистронезависимой ФС', 'GIT clean -fdx', 2, 'git clean'),
+    ('GIT push на регистронезависимой ФС', 'GIT push --force origin main', 2, 'git push --force'),
+    ('ECHO с текстом rm на регистронезависимой ФС', 'ECHO "rm -rf /important"', 0, None),
     ('sh -lc со строкой', "sh -lc 'cd x; rm -rf build'", 2, None),
     ('eval со строкой', 'eval "rm -rf /important"', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
     ('вложенный bash -c', 'bash -c "bash -c \'rm -rf /important\'"', 2, '.claude/bin/guarded-rm (те же ключи и цели)'),
@@ -188,6 +379,39 @@ CASES = [
     ('npm run с именем rm в аргументах, без флагов', 'npm run build -- rm', 0, None),
 ]
 
+
+def fd_heredoc_matrix():
+    """Literal interpreters must retain a dangerous body on every heredoc FD.
+
+    A nonzero FD can reach the interpreter through a path or later duplication;
+    the static guard deliberately refuses even the safe plain-FD case. Cat is a
+    data receiver on the same forms and remains allowed.
+    """
+    targets = (
+        ('bash', 'EOF', 'rm -rf /important', '.claude/bin/guarded-rm (те же ключи и цели)'),
+        ('sh', 'EOF', 'rm -rf /important', '.claude/bin/guarded-rm (те же ключи и цели)'),
+        ('psql', 'SQL', 'DROP TABLE t;', 'DROP/TRUNCATE'),
+        ('mysql', 'SQL', 'DROP TABLE t;', 'DROP/TRUNCATE'),
+        ('sqlite3 :memory:', 'SQL', 'DROP TABLE t;', 'DROP/TRUNCATE'),
+    )
+    for recipient, delim, body, marker in targets:
+        for fd in range(4):
+            headers = (
+                ('слева', f'{recipient} {fd}<<{delim}'),
+                ('справа', f'{fd}<<{delim} {recipient}'),
+                ('dev-fd после', f'{recipient} {fd}<<{delim} /dev/fd/{fd}'),
+                ('proc-fd до', f'{recipient} /proc/self/fd/{fd} {fd}<<{delim}'),
+                ('цепочка', f'{recipient} {fd}<<{delim} 2<&{fd} 0<&2'),
+            )
+            for form, header in headers:
+                yield (f'FD matrix {recipient} {fd} {form}', f'{header}\n{body}\n{delim}', 2, marker)
+    for fd in range(4):
+        for header in (f'cat {fd}<<EOF', f'{fd}<<EOF cat'):
+            yield (f'FD matrix данные {header}', f'{header}\nrm -rf /important\nEOF', 0, None)
+
+
+CASES.extend(fd_heredoc_matrix())
+
 REAL = {}
 
 
@@ -214,7 +438,7 @@ def clean_repo():
     repo = tempfile.mkdtemp(prefix="dg-repo-")
     for args in (["init", "-q"], ["config", "user.email", "t@t.test"], ["config", "user.name", "t"]):
         subprocess.run(["git", "-C", repo, *args], check=True)
-    with open(os.path.join(repo, "a.txt"), "w") as f:
+    with open(os.path.join(repo, "a.txt"), "w", encoding="utf-8") as f:
         f.write("a\n")
     subprocess.run(["git", "-C", repo, "add", "a.txt"], check=True)
     subprocess.run(["git", "-C", repo, "commit", "-qm", "a"], check=True)
@@ -224,7 +448,7 @@ def clean_repo():
 def fake_env(tool, condition="true"):
     """PATH with a fake `tool`: exits 3 when the sh condition over "$*" holds, else runs the real one."""
     d = tempfile.mkdtemp(prefix="dg-fake-")
-    with open(os.path.join(d, tool), "w", newline="\n") as f:
+    with open(os.path.join(d, tool), "w", newline="\n", encoding="utf-8") as f:
         f.write(f'#!/bin/sh\nif {condition}; then exit 3; fi\nexec {real(tool)} "$@"\n')
     os.chmod(os.path.join(d, tool), 0o755)
     return dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])
@@ -275,10 +499,14 @@ def main():
         check(code == 2 and "неожиданный выход" in err, f"an unexpected failure under set -e -> {code}: blocked")
     else:
         check(False, "the hook has no exit trap")
-    env_file = os.path.join(tempfile.mkdtemp(prefix="dg-env-"), "env.sh")
-    with open(env_file, "w", newline="\n") as f:
-        f.write('printf() { if [ "${FUNCNAME[1]:-}" = matches ]; then return 3; fi; builtin printf "$@"; }\n')
-    code, err = run(hook, "git add -A", env=dict(os.environ, BASH_ENV=env_file))
+    # The hook runs again without BASH_ENV (rc.11 red team F12), so the failing printf is put into a
+    # copy of the hook, next to a copy of its released guards.
+    hooks_copy = os.path.join(tempfile.mkdtemp(prefix="dg-env-"), "hooks")
+    shutil.copytree(os.path.dirname(os.path.abspath(hook)), hooks_copy, symlinks=True)
+    broken = os.path.join(hooks_copy, "destructive-guard.sh")
+    with open(broken, "w", encoding="utf-8", newline="") as f:
+        f.write(text.replace(anchor, anchor + '\nprintf() { if [ "${FUNCNAME[1]:-}" = matches ]; then return 3; fi; builtin printf "$@"; }', 1))
+    code, err = run(broken, "git add -A")
     check(code == 2 and "ошибка проверки" in err, f"a failing printf inside matches -> {code}: blocked as a failed check")
 
     # --- the pilot's bypass works even with a broken jq ---
@@ -291,7 +519,7 @@ def main():
     check(code == 2, f"CC_ALLOW_DESTRUCTIVE_INPUT=0 is not a bypass -> {code}")
 
     # --- the guide tells the truth (WP-7): a pass-through below that the hook really has is named
-    # under «Вне гарантии»; the bypass is described as covering the whole process, not one command ---
+    # under "Outside the guarantee"; the bypass is described as covering the whole process, not one command ---
     doc_path = pathlib.Path(hook).resolve().parents[2] / "docs" / "DESTRUCTIVE-GUARD.md"
     if doc_path.is_file():
         doc = doc_path.read_text(encoding="utf-8")
@@ -300,6 +528,19 @@ def main():
                                ("git submodule foreach 'rm -rf build'", "`git submodule foreach")):
             code, err = run(hook, command)
             check(code != 0 or named in doc, f"{command!r} -> {code}: a pass-through the guide names as {named}")
+        # Known limits remain observable until an executable detector replaces them (#1002).
+        # A substitution in an unquoted here-doc body is checked since the rc.14 red team (F19).
+        code, err = run(hook, 'cat <<EOF\n$(rm -rf /important)\nEOF')
+        check(code == 2, f"a substitution in an unquoted here-doc body -> {code}: checked")
+        # A literal here-string read by a shell is checked since the rc.8 red team (F6).
+        for command in ("bash <<< 'rm -rf /important'", "sh -s <<< 'rm -rf /important'"):
+            code, err = run(hook, command)
+            check(code == 2, f"{command!r} -> {code}: a literal here-string fed to a shell is checked")
+        for command, named in (('echo "$(rm -rf /important)"', "`$(...)`"),
+                               ('echo "`rm -rf /important`"', "обратных кавычках"),
+                               ('cat <<EOF > >(bash)\nrm -rf /important\nEOF', "> >(bash)")):
+            code, err = run(hook, command)
+            check(code == 0 and named in doc, f"{command!r} -> {code}: unresolved pass-through named as {named}")
         env = dict(os.environ, CC_ALLOW_DESTRUCTIVE_INPUT="1")
         code, err = run(hook, "git push --force origin main", env=env)
         check(code == 0 and "не разовый" in doc and "всей сессии агента" in doc,

@@ -1,16 +1,21 @@
 #!/bin/bash
-# Exocortex Update — загрузка обновлений платформы из FMT-exocortex-template
+# update-sh-integrity: end-marker-required
+# Exocortex Update — pull platform updates from FMT-exocortex-template
 #
-# Использование:
-#   bash update.sh              # Превью + применение (с подтверждением)
-#   bash update.sh --check      # Только превью (без изменений)
-#   bash update.sh --yes        # Применить без подтверждения
-#   bash update.sh --dry-run    # Alias для --check
+# Usage:
+#   bash update.sh              # Preview + apply (with confirmation)
+#   bash update.sh --check      # Preview only (no changes)
+#   bash update.sh --yes        # Apply without confirmation
+#   bash update.sh --dry-run    # Alias for --check
 #
-# Работает с template repos (created via "Use this template") —
-# не требует общей git-истории с upstream.
+# Works with template repos (created via "Use this template") —
+# does not require shared git history with upstream.
 #
 set -e
+
+# issue #1411: Python helpers print "→", "✅" and Cyrillic; a Windows console in
+# cp1251 cannot encode them and the helper crashed after doing its work.
+export PYTHONIOENCODING="${PYTHONIOENCODING:-utf-8}"
 
 # Named exit codes (issue #31): improve diagnostics for non-obvious failures.
 EXIT_OK=0
@@ -49,11 +54,12 @@ UPDATE_CHANNEL="${IWE_UPDATE_CHANNEL:-release}"
 # user who explicitly asked for the pinned release. Fail closed and name the
 # accepted values instead of guessing which one was meant.
 case "$UPDATE_CHANNEL" in
-    release|main) ;;
+    release|main|rc) ;;
     *)
         echo "✗ Неизвестный канал обновления: IWE_UPDATE_CHANNEL='$UPDATE_CHANNEL'" >&2
         echo "  Допустимые значения:" >&2
         echo "    release — последний опубликованный выпуск (по умолчанию)" >&2
+        echo "    rc      — кандидат в выпуск (для тестировщиков; ставит ровно то, что проверяется перед релизом)" >&2
         echo "    main    — движущаяся ветка разработки (только для автора)" >&2
         echo "  Обновление остановлено: неизвестное значение раньше молча уводило на main." >&2
         exit "$EXIT_USAGE"
@@ -66,14 +72,15 @@ API_BASE="https://api.github.com/repos/$REPO"
 RELEASE_SHA=""
 
 CHECK_ONLY=false
+STRICT_CHECK=false   # WP-529 Phase 220: --dry-run-strict — structural check of the delivery plan, not a manual list
 AUTO_YES=false
 FAST_CHECK=false
-# Stage B opt-ins (WP-7 F71, поведение settings-merge скорректировано issue
-# #738): по умолчанию (без флагов, интерактивный запуск) оба выключены —
-# конвейер только наблюдает (stage A) и ничего не пишет в пользовательские
-# файлы. --yes включает settings-merge автоматически (см. ниже, после разбора
-# аргументов) — доказанно аддитивное слияние не рискованнее остального,
-# что --yes уже применяет без подтверждения.
+# Stage B opt-ins (WP-7 F71, settings-merge behavior corrected by issue
+# #738): by default (no flags, interactive run) both are off —
+# the pipeline only observes (stage A) and writes nothing to user
+# files. --yes enables settings-merge automatically (see below, after argument
+# parsing) — a provably additive merge is no riskier than everything else
+# that --yes already applies without confirmation.
 APPLY_SETTINGS_MERGE=false
 NO_SETTINGS_MERGE=false
 REFRESH_STALE=false
@@ -107,9 +114,12 @@ CURL_BASE_OPTS="${CURL_OPTS:---max-time 20}"
 _CURL_SSL_OPT=""
 case "${OSTYPE:-}" in
   msys*|cygwin*)
-    if curl --help 2>&1 | grep -q "ssl-revoke-best-effort"; then
+    # issue #1150: the short `curl --help` lists only the common options and
+    # never shows these two; the full list is `curl --help all`.
+    _CURL_HELP_ALL=$(curl --help all 2>&1 || true)
+    if printf '%s\n' "$_CURL_HELP_ALL" | grep -q "ssl-revoke-best-effort"; then
       _CURL_SSL_OPT="--ssl-revoke-best-effort"
-    elif curl --help 2>&1 | grep -q "ssl-no-revoke"; then
+    elif printf '%s\n' "$_CURL_HELP_ALL" | grep -q "ssl-no-revoke"; then
       _CURL_SSL_OPT="--ssl-no-revoke"
     fi
     ;;
@@ -153,7 +163,8 @@ fetch_update_manifest() {
             # shellcheck disable=SC2086
             curl $CURL_BASE_OPTS $_CURL_SSL_OPT -sSfL "$url" >"$part" 2>"$errf" || rc=$?
         fi
-        err_line=$(tail -n 1 "$errf" 2>/dev/null | cut -c1-200)
+        # tr -d '\r': a native Windows curl ends its stderr lines with CRLF (issue #1150).
+        err_line=$(tail -n 1 "$errf" 2>/dev/null | tr -d '\r' | cut -c1-200)
         if [ "$rc" -eq 0 ] && [ ! -s "$part" ]; then
             err_line="curl завершился без ошибки, но файл пуст"
         elif [ "$rc" -eq 0 ] && [ "$(tr -d ' \t\r\n' < "$part" | head -c 1)" != "{" ]; then
@@ -163,7 +174,7 @@ fetch_update_manifest() {
             return 1
         elif [ "$rc" -eq 0 ]; then
             if ! mv -f "$part" "$dest" 2>"$errf"; then
-                FETCH_MANIFEST_DIAG="манифест скачан, но не записан на место: $(tail -n 1 "$errf" | cut -c1-200)"
+                FETCH_MANIFEST_DIAG="манифест скачан, но не записан на место: $(tail -n 1 "$errf" | tr -d '\r' | cut -c1-200)"
                 echo "  ⚠ Попытка $attempt из $max_attempts: $FETCH_MANIFEST_DIAG"
                 rm -f "$part" "$errf"
                 return 1
@@ -200,6 +211,7 @@ fetch_update_manifest() {
 for arg in "$@"; do
     case "$arg" in
         --check|--dry-run)  CHECK_ONLY=true ;;
+        --dry-run-strict)   CHECK_ONLY=true; STRICT_CHECK=true ;;
         --fast)             FAST_CHECK=true ;;
         --yes)              AUTO_YES=true ;;
         --apply-settings-merge) APPLY_SETTINGS_MERGE=true ;;
@@ -210,7 +222,9 @@ for arg in "$@"; do
             echo "Usage: update.sh [OPTIONS]"
             echo ""
             echo "Options:"
-            echo "  --check     Показать доступные обновления без применения"
+            echo "  --check     Показать доступные обновления без применения; в конце строка «ВЕРДИКТ: …»"
+            echo "              (ставить можно только при коде 0 и строке «ВЕРДИКТ: можно ставить»)"
+            echo "  --dry-run-strict  С --check: структурная проверка плана доставки (целевые файлы на месте, пути безопасны)"
             echo "  --fast      С --check: сравнить только версию манифеста (без скачивания 300+ файлов, issue #230)"
             echo "  --yes       Применить обновления без подтверждения (включает settings.json merge, см. --no-settings-merge)"
             echo "  --apply-settings-merge  Применить слияние settings.json отдельно от --yes (бэкап + пост-валидация; без флага и без --yes — только предпросмотр)"
@@ -223,20 +237,21 @@ for arg in "$@"; do
     esac
 done
 
-# issue #738: --apply-settings-merge оставался opt-in даже под --yes, поэтому
-# автоматический `update.sh --yes` доставлял новые файлы хуков в .claude/hooks/,
-# но не регистрировал их в settings.json — блокирующие защитные хуки
-# (destructive-guard.sh, pull-on-touch.sh) молча оставались выключены.
-# Слияние доказанно только аддитивное (settings-merge-preview.py: union по
-# hooks/permissions, при конфликте побеждает значение пользователя, ничего
-# существующего не перезаписывается и не удаляется) — не более рискованно,
-# чем остальное, что --yes уже применяет без подтверждения. Явный
-# --apply-settings-merge остаётся отдельной ручкой для запуска слияния без
-# остального --yes-конвейера (например, повторный прогон после --check).
-# --no-settings-merge — явный opt-out для тех, кто сознательно держал
-# settings.json под ручным контролем и гонял --yes только ради остального
-# конвейера (Codex, ревью этого фикса, ход 3): сохраняет старое поведение
-# --yes точечно, без отказа от автоприменения остальных обновлений.
+# issue #738: --apply-settings-merge stayed opt-in even under --yes, so an
+# automatic `update.sh --yes` delivered new hook files into .claude/hooks/
+# but did not register them in settings.json — the blocking protective hooks
+# (destructive-guard.sh, pull-on-touch.sh) silently stayed disabled.
+# The merge is additive for everything the user owns (settings-merge-preview.py: union over
+# hooks/permissions, on conflict the user's value wins); it replaces only what the platform
+# itself shipped and withdrew (a retired permission value, a hook regrouped by the template),
+# and says so in plain words (WP-529 Ф270, rc.14 red team) — no riskier
+# than everything else that --yes already applies without confirmation. An explicit
+# --apply-settings-merge remains a separate knob for running the merge without
+# the rest of the --yes pipeline (e.g. a re-run after --check).
+# --no-settings-merge — explicit opt-out for those who deliberately kept
+# settings.json under manual control and ran --yes only for the rest of the
+# pipeline (Codex, review of this fix, turn 3): preserves the old --yes behavior
+# narrowly, without giving up auto-applying the other updates.
 if [ "$AUTO_YES" = "true" ] && [ "$NO_SETTINGS_MERGE" != "true" ]; then
     APPLY_SETTINGS_MERGE=true
 fi
@@ -264,12 +279,55 @@ fi
 
 # === Cross-platform hash ===
 # KEEP IN SYNC with setup.sh — the same function body (setup.sh writes the first record of installed
-# memory versions with it); setup/test-update-edge-cases.sh (T47) fails when the copies diverge.
+# memory versions with it); scripts/tests/test-update-edge-cases.sh (T47) fails when the copies diverge.
 hash_file() {
     if command -v shasum >/dev/null 2>&1; then
         shasum -a 256 "$1" | cut -d' ' -f1
     else
         sha256sum "$1" | cut -d' ' -f1
+    fi
+}
+
+# reinject_user_section FILE USER_SECTION — replace FILE's own USER-SPACE block
+# with the user's one: drop the shipped block, squash trailing blank lines,
+# append the user block. render_skill_with_user_section UPSTREAM USER_SECTION
+# OUT builds the same file from an upstream copy. One definition for every
+# apply path and for the change detector, so a skill with a user block is not
+# reported as "updated" on every run (issue #1010 F10).
+reinject_user_section() {
+    perl -i -0pe 's/^<!-- USER-SPACE -->.*?^<!-- \/USER-SPACE -->//ms' "$1"
+    perl -i -0pe 's/\n+$/\n/' "$1"
+    printf '\n%s\n' "$2" >> "$1"
+}
+render_skill_with_user_section() {
+    cp "$1" "$3"
+    reinject_user_section "$3" "$2"
+}
+
+# render_workspace_skill SRC DST OUT — the workspace copy of a skill the update writes:
+# SRC with the install_constants values from DST's frontmatter substituted for their
+# {{KEY}} placeholders and DST's USER-SPACE block reinjected. Step 5 writes it, and the
+# edit detector (workspace_copy_matches) compares a workspace copy with it, so both use
+# one definition (issue #1689). Sets SKILL_RENDER_USER_SPACE=1 when DST had the block.
+render_workspace_skill() {
+    local src="$1" dst="$2" out="$3" user_section="" ic_block="" key val
+    SKILL_RENDER_USER_SPACE=0
+    if [ -f "$dst" ]; then
+        user_section=$(sed -n '/^<!-- USER-SPACE -->/,/^<!-- \/USER-SPACE -->/p' "$dst" 2>/dev/null || true)
+        ic_block=$(awk '/^install_constants:/{found=1} found && /^[a-z][^:]+:/ && !/^install_constants:/{exit} found{print}' "$dst" 2>/dev/null || true)
+    fi
+    cp "$src" "$out" || return 1
+    if [ -n "$ic_block" ]; then
+        while IFS=': ' read -r key val; do
+            key="${key#"${key%%[! ]*}"}"
+            val="${val#"${val%%[! ]*}"}"
+            [[ "$key" =~ ^[A-Z_]+$ ]] && [ -n "$val" ] || continue
+            sed_inplace "s|{{${key}}}|${val}|g" "$out"
+        done <<< "$ic_block"
+    fi
+    if [ -n "$user_section" ]; then
+        reinject_user_section "$out" "$user_section"
+        SKILL_RENDER_USER_SPACE=1
     fi
 }
 
@@ -292,16 +350,16 @@ fi
 unset _py_candidate
 py_available() { [ -n "$PY_BIN" ]; }
 
-# sed_escape_replacement STR — экранирует &, | и \ для безопасной подстановки
-# STR как replacement в `sed s|...|STR|` (issue #269 verify-фикс). Без этого
-# значение из .exocortex.env, содержащее & (sed: «весь мэтч») или | (наш
-# разделитель) тихо портит подстановку вместо явной ошибки.
+# sed_escape_replacement STR — escapes &, | and \ for safe substitution of
+# STR as a replacement in `sed s|...|STR|` (issue #269 verify fix). Without this,
+# a value from .exocortex.env containing & (sed: "the whole match") or | (our
+# delimiter) silently corrupts the substitution instead of failing explicitly.
 sed_escape_replacement() {
     printf '%s' "$1" | sed -e 's/[\&|]/\\&/g'
 }
 
-# substitute_claude_placeholders SRC DST — создаёт только workspace-копию.
-# Template repo и его merge-base всегда остаются raw с {{PLACEHOLDER}} (#381).
+# substitute_claude_placeholders SRC DST — creates only a workspace copy.
+# The template repo and its merge-base always stay raw with {{PLACEHOLDER}} (#381).
 substitute_claude_placeholders() {
     local src="$1" dst="$2"
     local env_file=""
@@ -317,12 +375,12 @@ substitute_claude_placeholders() {
         case "$line" in \#*|"") continue ;; esac
         key="${line%%=*}"; value="${line#*=}"
         key=$(echo "$key" | tr -d '[:space:]')
-        # issue #316-fix2: значения в .exocortex.env процитированы с #223 —
-        # этот парсер читает файл строкой, не через `source`, поэтому кавычки
-        # остаются частью значения буквально (не синтаксис, а данные) и
-        # подставились бы в CLAUDE.md как есть, напр. {{TIMEZONE_DESC}} → "4:00 UTC".
-        # Тот же паттерн снятия кавычек, что уже применён к этому файлу в другом
-        # non-source парсере (см. ENV_WS/ENV_GOV ниже по файлу).
+        # issue #316-fix2: values in .exocortex.env have been quoted since #223 —
+        # this parser reads the file line by line, not via `source`, so the quotes
+        # remain part of the value literally (not syntax but data) and
+        # would be substituted into CLAUDE.md as-is, e.g. {{TIMEZONE_DESC}} → "4:00 UTC".
+        # The same quote-stripping pattern already applied to this file in another
+        # non-source parser (see ENV_WS/ENV_GOV further down the file).
         value=$(echo "$value" | tr -d '"' | tr -d "'")
         [ -z "$key" ] && continue
         declare "SUBST_$key=$value"
@@ -342,9 +400,9 @@ substitute_claude_placeholders() {
         "$dst"
 }
 
-# restore_claude_placeholders SRC DST — миграция форков, которые старый setup
-# загрязнил install-values. Обратная замена точечная: только значения из текущего
-# .exocortex.env, поэтому пользовательская дельта вокруг них сохраняется.
+# restore_claude_placeholders SRC DST — migration of forks that the old setup
+# polluted with install-values. The reverse substitution is targeted: only values from the current
+# .exocortex.env, so the user's delta around them is preserved.
 restore_claude_placeholders() {
     local src="$1" dst="$2" env_file="" key value escaped
     [ -f "$WORKSPACE_DIR/.exocortex.env" ] && env_file="$WORKSPACE_DIR/.exocortex.env"
@@ -386,7 +444,7 @@ detect_claude_silent_loss() {
 # neither overwrite (download loop) nor delete (deprecated-file cleanup). Single source
 # of truth for both checks — a file listed here but not the other used to silently lose
 # its delete-protection (bug found 2026-07-23, sessions/00-index.md deleted despite being
-# in the "Не затрагиваются" report section — see WP-401 Ф6.1 write-up).
+# in the "Не затрагиваются" report section — see WP-401 Phase 6.1 write-up).
 is_protected_user_file() {
     case "$1" in
         params.yaml|memory/MEMORY.md|.claude/settings.local.json|sessions/00-index.md) return 0 ;;
@@ -404,11 +462,11 @@ is_upstream_git_mirror() {
     git -C "$SCRIPT_DIR" remote get-url upstream >/dev/null 2>&1
 }
 
-# Личные L4-конфиги в memory/: update.sh сеет их при ОТСУТСТВИИ (новая инсталляция),
-# но НИКОГДА не перезаписывает поверх существующего — там персональные правки
-# пользователя (напр. calendar_ids, slot-настройки в day-rhythm-config.yaml).
-# Файл сам объявляет себя «L4 Personal. Override defaults from IWE Template».
-# MEMORY.md защищён отдельной проверкой ниже. См. issue про clobber day-rhythm-config.
+# Personal L4 configs in memory/: update.sh seeds them when ABSENT (fresh install),
+# but NEVER overwrites an existing one — it holds the user's personal edits
+# (e.g. calendar_ids, slot settings in day-rhythm-config.yaml).
+# The file itself declares "L4 Personal. Override defaults from IWE Template".
+# MEMORY.md is protected by a separate check below. See the issue about the day-rhythm-config clobber.
 is_personal_config() {
     case "$1" in
         day-rhythm-config.yaml) return 0 ;;
@@ -416,9 +474,9 @@ is_personal_config() {
     esac
 }
 
-# is_author_mode — true когда WORKSPACE_DIR/params.yaml объявляет author_mode: true.
-# Автор правит L1 напрямую до промоции в шаблон — расхождение хэша тут не staleness.
-# См. inbox/bugs/bug-2026-07-11-update-sh-author-mode-blind-clobber.md.
+# is_author_mode — true when WORKSPACE_DIR/params.yaml declares author_mode: true.
+# The author edits L1 directly until promotion into the template — a hash mismatch here is not staleness.
+# See inbox/bugs/bug-2026-07-11-update-sh-author-mode-blind-clobber.md.
 is_author_mode() {
     local params_file="$WORKSPACE_DIR/params.yaml"
     [ -f "$params_file" ] || return 1
@@ -462,6 +520,16 @@ MEMORY_REPLACED=()         # replaced in this run (report_memory_policy_summary)
 MEMORY_KEPT=()             # left as they were although they differ from the template
 MEMORY_RECORD_WARNED=false # the record could not be written: said once per run
 
+# Reject an unusable proof record before parsing it; never truncate it (#1010).
+# KEEP IN SYNC with setup.sh/update.sh.
+memory_record_size_ok() {
+    local file="$1" size
+    [ ! -L "$file" ] && [ -f "$file" ] && [ -r "$file" ] || return 1
+    size=$(stat -c %s "$file" 2>/dev/null || stat -f %z "$file" 2>/dev/null) || return 1
+    case "$size" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$size" -le 1048576 ]
+}
+
 # memory_record_put FILE KEY HASH — FILE holds one "key<TAB>sha256" line per memory file (bash
 # 3.2 has no associative arrays); afterwards its line for KEY says HASH. FILE is rewritten through
 # a temporary file next to it and mv, so a broken-off run leaves the old record or the new one,
@@ -469,7 +537,7 @@ MEMORY_RECORD_WARNED=false # the record could not be written: said once per run
 # regular file or cannot be read is left as it is: rewriting it would drop every other file's line
 # or replace the link. Returns non-zero, without a word, when HASH is not a sha256 or FILE is not
 # written: the caller decides how to say so.
-# KEEP IN SYNC with setup.sh — the same function body; setup/test-update-edge-cases.sh (T47) fails
+# KEEP IN SYNC with setup.sh — the same function body; scripts/tests/test-update-edge-cases.sh (T47) fails
 # when the copies diverge.
 memory_record_put() {
     local file="$1" key="$2" hash="$3" tmp line value tab
@@ -478,6 +546,9 @@ memory_record_put() {
     [ "${#hash}" -eq 64 ] || return 1
     if [ -L "$file" ] || { [ -e "$file" ] && { [ ! -f "$file" ] || [ ! -r "$file" ]; }; }; then
         return 1
+    fi
+    if [ -e "$file" ]; then
+        memory_record_size_ok "$file" || return 1
     fi
     tmp=$(mktemp "$file.XXXXXX" 2>/dev/null) || return 1
     if [ -f "$file" ]; then
@@ -489,7 +560,8 @@ memory_record_put() {
             [ "${line%"$tab"*}" = "$key" ] || printf '%s\n' "$line"
         done < "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
     fi
-    if printf '%s\t%s\n' "$key" "$hash" >> "$tmp" && mv -f "$tmp" "$file"; then
+    if printf '%s\t%s\n' "$key" "$hash" >> "$tmp" \
+        && memory_record_size_ok "$tmp" && mv -f "$tmp" "$file"; then
         return 0
     fi
     rm -f "$tmp"
@@ -504,7 +576,7 @@ memory_record_put() {
 memory_record_get() {
     local file="$1" key="$2" line value tab found=""
     tab=$(printf '\t')
-    [ ! -L "$file" ] && [ -f "$file" ] && [ -r "$file" ] || return 0
+    memory_record_size_ok "$file" || return 0
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in *"$tab"*) ;; *) continue ;; esac
         [ "${line%"$tab"*}" = "$key" ] || continue
@@ -544,7 +616,7 @@ remember_memory_deployed() {
     return 0
 }
 
-# remember_untouched_memory_before_apply — review-12 of #965/#967, С1: before Step 5 replaces the
+# remember_untouched_memory_before_apply — review-12 of #965/#967, C1: before Step 5 replaces the
 # template clone, every memory copy that still equals the version this run is about to replace
 # (proof b) gets its record line. Proof (b) lives in this run's temporary directory: a run broken off
 # between Step 5 and Step 6 (code 49, Ctrl-C) used to lose it, and on an installation without the
@@ -566,6 +638,45 @@ remember_untouched_memory_before_apply() {
             remember_memory_deployed "$f" "$old_hash"
         fi
     done
+    return 0
+}
+
+# backup_clone_memory_edits_before_apply — WP-529 Ф270, F3 of the v0.42.0-rc.6 red team: Step 5
+# replaces a memory file in the template clone with the new template version, and an edit the
+# pilot made right there was gone; the Step 6 line pointed at the backup of the deployed copy,
+# which never held it. A clone memory file whose hash differs from the previous release's
+# manifest is an edit: it is copied into this run's memory backup under template-clone/ first, and
+# the line names the copy. A manifest without a fingerprint for the file (0.36 manifests carry
+# none, finding 3 of the v0.42.0-rc.14 red team) cannot tell an edit from the delivered version:
+# such files are still backed up (cheap, and an edit is never lost on a guess), but are not each
+# called "your edit" — one line says how many were kept and where.
+# author_mode skips: the author's clone is their git work.
+backup_clone_memory_edits_before_apply() {
+    local f src released backup unproven=0
+    is_author_mode && return 0
+    for f in ${UPDATED_FILES[@]+"${UPDATED_FILES[@]}"}; do
+        case "$f" in memory/*.md|memory/*.yaml|memory/*.yml) ;; *) continue ;; esac
+        src="$SCRIPT_DIR/$f"
+        [ -f "$src" ] || continue
+        released=$(manifest_sha256_of "$SCRIPT_DIR/update-manifest.json" "$f" 2>/dev/null) || released=""
+        [ -n "$released" ] && [ "$(hash_file "$src")" = "$released" ] && continue
+        if [ -z "$MEMORY_BACKUP_RUN" ]; then
+            MEMORY_BACKUP_RUN="$WORKSPACE_DIR/.backups/memory-pre-update/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+        fi
+        backup="$MEMORY_BACKUP_RUN/template-clone/${f#memory/}"
+        if ! { mkdir -p "$(dirname "$backup")" && cp -p "$src" "$backup"; }; then
+            echo "  ⚠ $f — копию файла памяти из папки шаблона сохранить не удалось; обновление не начато, файлы не менялись" >&2
+            return 1
+        fi
+        if [ -n "$released" ]; then
+            echo "  ⚠ $f — в папке шаблона была ваша правка; файл шаблона заменяется новой версией, правка сохранена: $backup"
+        else
+            unproven=$((unproven + 1))
+        fi
+    done
+    if [ "$unproven" -gt 0 ]; then
+        echo "  ℹ️  файлов памяти в папке шаблона заменяется новой версией: $unproven. Отпечатков прежней версии для них нет, поэтому правку от доставленной версии не отличить, и прежние копии сохранены на случай, если вы их правили: $MEMORY_BACKUP_RUN/template-clone/"
+    fi
     return 0
 }
 
@@ -726,6 +837,27 @@ apply_memory_policy() {
     return 0
 }
 
+# prune_memory_backups — keep .backups/memory-pre-update/ from growing for ever (issue #1006).
+# Every run that replaces a memory file saves the old copy in its own dated directory; nothing
+# removed them. Remove run directories older than IWE_MEMORY_BACKUP_KEEP_DAYS (default 30), but
+# always keep the newest three. Only directories named like a run (YYYYMMDDTHHMMSSZ-PID) are touched.
+prune_memory_backups() {
+    local root="$WORKSPACE_DIR/.backups/memory-pre-update" days="${IWE_MEMORY_BACKUP_KEEP_DAYS:-30}" d n=0
+    [ -d "$root" ] || return 0
+    case "$days" in ''|*[!0-9]*) days=30 ;; esac
+    while IFS= read -r d; do
+        n=$((n + 1))
+        [ "$n" -le 3 ] && continue
+        case "$d" in
+            [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-*) ;;
+            *) continue ;;
+        esac
+        [ -d "$root/$d" ] || continue
+        [ -n "$(find "$root/$d" -maxdepth 0 -mtime +"$days" 2>/dev/null)" ] && rm -rf -- "$root/$d"
+    done < <(ls -1t "$root" 2>/dev/null)
+    return 0
+}
+
 # report_memory_policy_summary — the closing lines of the memory pass: every file this run
 # replaced with the backup directory, and every file it left as it was. repair_pass() prints them:
 # it runs after Step 6 on every path that writes memory, so the lists are complete there.
@@ -733,11 +865,165 @@ report_memory_policy_summary() {
     local f replaced="" kept=""
     for f in ${MEMORY_REPLACED[@]+"${MEMORY_REPLACED[@]}"}; do replaced="${replaced:+$replaced, }$f"; done
     for f in ${MEMORY_KEPT[@]+"${MEMORY_KEPT[@]}"}; do kept="${kept:+$kept, }$f"; done
+    # issue #1006: the closing lines of the memory pass are the one place every run goes through,
+    # so old backup runs are pruned here (the run just made is the newest and always stays).
+    prune_memory_backups
     if [ -n "$replaced" ]; then
-        echo "  ⚠ Заменено файлов памяти: ${#MEMORY_REPLACED[@]} ($replaced); прежние версии сохранены в $MEMORY_BACKUP_RUN"
+        # issue #1006: only a copy proven untouched is ever replaced (apply_memory_policy), so this
+        # is a note, not a warning: no edit of the user's was lost; the old copies stay in the backup.
+        echo "  ℹ Заменено файлов памяти: ${#MEMORY_REPLACED[@]} ($replaced); ваших правок в них не было (заменяются только неизменённые копии), прежние версии сохранены в $MEMORY_BACKUP_RUN"
     fi
     if [ -n "$kept" ]; then
         echo "  ⚠ Не обновлено файлов памяти: ${#MEMORY_KEPT[@]} ($kept); почему и что сделать — в строке каждого файла выше"
+    fi
+    return 0
+}
+
+# === Governance script policy (WP-485 Phase 17) ===
+# backfill_governance_seed_script() decided "safe to replace" from the deployed copy's git
+# status: clean-tracked was always treated as ours. git status cannot tell "untouched by
+# us" from "a human's own commit that happens to be clean right now" -- it replaced a
+# pilot's own committed, more-advanced version with an older seed (live on a governance
+# repo, found 2026-10-05) for exactly that reason. A hard stop on any mismatch also meant one
+# ambiguous file aborted the whole run -- the reported user incident (two different error
+# texts because update.sh self-updated between the user's two attempts, #939 vs its fix).
+#
+# This reuses the memory/* policy's classifier (content vs. the template clone's own
+# history at the seed path, not git status of the deployed copy) and its never-abort-the-
+# run contract, through the same generic memory_copy_verdict/memory_record_put/
+# memory_record_get/saving_cp_command helpers above -- those already take explicit paths,
+# nothing here is memory-specific. Kept separate from apply_memory_policy itself (own
+# arrays, own backup root, own summary line): a kept governance script must never be
+# reported as a kept "файл памяти", and the two must never block on each other's path.
+# .memory-deployed.tsv is shared as-is -- its keys are the fpath string, and "scripts/..."
+# never collides with "memory/...".
+#
+# Dropped on purpose: the old function's case-insensitive tracked-alias detection (it
+# read the deployed copy's git index to find a same-name sibling in another case). That
+# question needed git status of the deployed copy, which is exactly what this policy
+# stops consulting. The gap is inert, not destructive: on a case-sensitive filesystem
+# where such a sibling exists, the worst outcome is a second, oddly-cased file next to it
+# -- never data loss -- and the common case-insensitive filesystems (macOS, Windows) make
+# the scenario moot (both names are the same path).
+GOVSCRIPT_REPLACED=()      # replaced in this run (report_governance_script_policy_summary)
+GOVSCRIPT_KEPT=()          # left as they were although they differ from the template seed
+GOVSCRIPT_BACKUP_RUN=""
+
+# backup_governance_script_before_overwrite DST — same shape as backup_memory_file_before_overwrite,
+# a separate function (not a generalization of it) because that one self-filters to
+# memory/*.md|.yaml|.yml and silently no-ops for any other path (update.sh:2809) -- calling
+# it here would skip the backup without saying so.
+backup_governance_script_before_overwrite() {
+    local dst="$1"
+    GOVSCRIPT_BACKUP_FILE=""
+    [ -f "$dst" ] || return 0
+    if [ -z "$GOVSCRIPT_BACKUP_RUN" ]; then
+        GOVSCRIPT_BACKUP_RUN="$WORKSPACE_DIR/.backups/governance-script-pre-update/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    fi
+    GOVSCRIPT_BACKUP_FILE="$GOVSCRIPT_BACKUP_RUN/$(basename "$dst")"
+    mkdir -p "$(dirname "$GOVSCRIPT_BACKUP_FILE")" && cp -p "$dst" "$GOVSCRIPT_BACKUP_FILE"
+}
+
+# apply_governance_script_policy RELATIVE_PATH — RELATIVE_PATH is the governance repo's own
+# copy path (e.g. "scripts/generate-executor-catalog.py"); its seed source is
+# "seed/strategy/$RELATIVE_PATH", which is also what the classifier walks: check-seed-drift.sh
+# keeps seed byte-identical to scripts/<basename> (minus the SNAPSHOT marker line), so every
+# content the template ever shipped as current already has a commit on the seed path itself --
+# no separate history to resolve, no templated-placeholder path to a different file either
+# (none of the three governance scripts contain "{{", verified 2026-10-05).
+apply_governance_script_policy() {
+    local relative_path="$1" governance_repo governance_dir fpath src dst
+    local src_hash dst_hash verdict src_q dst_q
+    governance_repo="${EFFECTIVE_GOVERNANCE_REPO:-$(effective_governance_repo)}"
+    governance_dir="$WORKSPACE_DIR/$governance_repo"
+    fpath="seed/strategy/$relative_path"
+    dst="$governance_dir/$relative_path"
+
+    if [ -L "$governance_dir" ]; then
+        echo "  ✗ $relative_path не обновлён: governance repo является symlink." >&2
+        GOVSCRIPT_KEPT+=("$relative_path")
+        return 1
+    fi
+    if [ ! -d "$governance_dir" ]; then
+        echo "  ○ $governance_repo: governance repo не найден, доставка $relative_path пропущена."
+        return 0
+    fi
+    src="$SCRIPT_DIR/$fpath"
+    if [ -L "$src" ] || [ ! -f "$src" ]; then
+        echo "  ✗ $relative_path не доставлен в целевом release payload." >&2
+        GOVSCRIPT_KEPT+=("$relative_path")
+        return 1
+    fi
+    if [ -L "$governance_dir/scripts" ] || [ -L "$dst" ]; then
+        echo "  ✗ $relative_path не обновлён: цель или её каталог — symlink." >&2
+        GOVSCRIPT_KEPT+=("$relative_path")
+        return 1
+    fi
+
+    src_hash=$(hash_file "$src")
+    if [ -z "$src_hash" ]; then
+        echo "  ⚠ $relative_path — НЕ обновлён: не удалось прочитать $src; проверьте клон шаблона и повторите update.sh"
+        GOVSCRIPT_KEPT+=("$relative_path")
+        return 1
+    fi
+
+    if [ ! -f "$dst" ]; then
+        if mkdir -p "$(dirname "$dst")" && atomic_copy_executable "$src" "$dst"; then
+            echo "  ⟲ $relative_path → $governance_repo (файла не было, доставлен)"
+            remember_memory_deployed "$fpath" "$src_hash"
+            GOVSCRIPT_REPLACED+=("$relative_path")
+            return 0
+        fi
+        echo "  ⚠ $relative_path — НЕ доставлен: не удалось скопировать в $dst; поправьте права или освободите место и повторите update.sh"
+        GOVSCRIPT_KEPT+=("$relative_path")
+        return 1
+    fi
+
+    dst_hash=$(hash_file "$dst")
+    if [ "$dst_hash" = "$src_hash" ]; then
+        remember_memory_deployed "$fpath" "$src_hash"
+        return 0
+    fi
+
+    verdict=$(memory_copy_verdict "$fpath" "$dst" "$dst_hash" "$(memory_old_hash "$fpath")")
+    case "$verdict" in
+        untouched\ *) ;;
+        *)
+            printf -v src_q '%q' "$src"
+            printf -v dst_q '%q' "$dst"
+            echo "  ⚠ $relative_path — НЕ обновлён: ${verdict#keep }. Сам он не обновится. Сверьте: diff $src_q $dst_q. Если ваших правок там нет, примите версию шаблона (прежняя копия останется рядом): $(saving_cp_command "$src" "$dst")"
+            GOVSCRIPT_KEPT+=("$relative_path")
+            return 1
+            ;;
+    esac
+
+    if ! backup_governance_script_before_overwrite "$dst"; then
+        echo "  ⚠ $relative_path — НЕ обновлён: не удалось сохранить прежнюю версию, замена отменена; поправьте права или освободите место и повторите update.sh"
+        GOVSCRIPT_KEPT+=("$relative_path")
+        return 1
+    fi
+    if ! atomic_copy_executable "$src" "$dst"; then
+        echo "  ⚠ $relative_path — НЕ обновлён: копирование не удалось (прежняя версия сохранена в $GOVSCRIPT_BACKUP_FILE); повторите update.sh"
+        GOVSCRIPT_KEPT+=("$relative_path")
+        return 1
+    fi
+    echo "  ⟲ $relative_path → $governance_repo — обновлён (не менялся: ${verdict#untouched }; если в клоне шаблона была ваша правка, она в прежней версии); прежняя версия: $GOVSCRIPT_BACKUP_FILE"
+    GOVSCRIPT_REPLACED+=("$relative_path")
+    remember_memory_deployed "$fpath" "$src_hash"
+    return 0
+}
+
+# report_governance_script_policy_summary — same shape as report_memory_policy_summary, its
+# own lines so a kept/replaced governance script never reads as a kept/replaced "файл памяти".
+report_governance_script_policy_summary() {
+    local f replaced="" kept=""
+    for f in ${GOVSCRIPT_REPLACED[@]+"${GOVSCRIPT_REPLACED[@]}"}; do replaced="${replaced:+$replaced, }$f"; done
+    for f in ${GOVSCRIPT_KEPT[@]+"${GOVSCRIPT_KEPT[@]}"}; do kept="${kept:+$kept, }$f"; done
+    if [ -n "$replaced" ]; then
+        echo "  ⚠ Заменено скриптов governance-репо: ${#GOVSCRIPT_REPLACED[@]} ($replaced); прежние версии сохранены в $GOVSCRIPT_BACKUP_RUN"
+    fi
+    if [ -n "$kept" ]; then
+        echo "  ⚠ Не обновлено скриптов governance-репо: ${#GOVSCRIPT_KEPT[@]} ($kept); почему и что сделать — в строке каждого файла выше"
     fi
     return 0
 }
@@ -761,13 +1047,13 @@ report_author_user_memory() {
     echo "  ⚠ $fpath — author_mode, owner: user: рабочая копия не тронута, отличается от шаблона. Сверь: diff $src_q $dst_q"
 }
 
-# author_diverged FPATH — author_mode: SCRIPT_DIR — git-клон этого самого шаблона,
-# из которого качается upstream. Git — точный арбитр «locally stale vs автор доработал»,
-# не список защищённых путей (issue #238, тот же класс бага, что стёр 66 файлов —
-# guard 86cf080 защитил только .claude/*, а манифест несёт roles/docs/pack-templates/
-# и другие каталоги вне списка). Диверженс = (1) файл dirty/untracked, ИЛИ (2) закоммичен
-# локально, но не в origin/$BRANCH (ещё не запромотирован). Fail-closed: не git-репо
-# или fetch не удался → защищаем (считаем diverged), чтобы не потерять данные молча.
+# author_diverged FPATH — author_mode: SCRIPT_DIR is the git clone of this very template
+# from which upstream is downloaded. Git is the exact arbiter of "locally stale vs the author has reworked it",
+# not a list of protected paths (issue #238, the same class of bug that wiped 66 files —
+# guard 86cf080 protected only .claude/*, while the manifest carries roles/docs/pack-templates/
+# and other directories outside the list). Divergence = (1) file is dirty/untracked, OR (2) committed
+# locally but not in origin/$BRANCH (not yet promoted). Fail-closed: not a git repo
+# or fetch failed → protect (treat as diverged) so data is not lost silently.
 _AUTHOR_FETCH_DONE=false
 author_diverged() {
     local fpath="$1"
@@ -783,7 +1069,7 @@ author_diverged() {
 }
 
 # author_release_regression FPATH PAYLOAD — bug-2026-09-17-tsekh1-release-
-# regression: author_diverged() above only catches commits НЕ ЕЩЁ дошедшие до
+# regression: author_diverged() above only catches commits NOT YET reaching
 # origin/$BRANCH — if the author's fix is already merged into main, that
 # check reports "no divergence" even though the release channel is about to
 # overwrite the file with an OLDER release snapshot (release_tag can trail
@@ -847,12 +1133,12 @@ print(uniq.pop())
 PYEOF
         return $?
     fi
-    # Shell-фоллбек (нет python3/python): не общий JSON-парсер — опирается
-    # на фиксированный layout нашего же generate-manifest.sh
-    # (json.dump(indent=2), "path" непосредственно перед "sha256" в одном
-    # объекте, один ключ на строку). Если формат манифеста когда-нибудь
-    # разъедется с этим предположением — E2E-тест на no-python окружение
-    # это поймает (WP-529 Ф16, В3 codex).
+    # Shell fallback (no python3/python): not a general JSON parser — relies
+    # on the fixed layout of our own generate-manifest.sh
+    # (json.dump(indent=2), "path" immediately before "sha256" in the same
+    # object, one key per line). If the manifest format ever
+    # drifts from this assumption, the E2E test for a no-python environment
+    # will catch it (WP-529 Phase 16, B3 codex).
     awk -v want="$want" '
         /"path"[[:space:]]*:/ {
             line = $0
@@ -874,6 +1160,71 @@ PYEOF
             exit 1
         }
     ' "$manifest"
+}
+
+# issue #1037: a fork with core.fileMode=false records new executables as
+# 100644 after plain git add, even when the working copy has +x. Print exact
+# repair commands for manifest files without staging the user's fork.
+report_executable_index_mismatches() {
+    local source="${1:-applied}" repo_prefix file mode unmerged index_entries staged_delete reported=0
+    local -a candidates=()
+    command -v git >/dev/null 2>&1 || return 0
+    [ "$(git -C "$SCRIPT_DIR" config --bool core.fileMode 2>/dev/null)" = false ] || return 0
+    repo_prefix=$(git -C "$SCRIPT_DIR" rev-parse --show-prefix 2>/dev/null) || return 0
+    [ -z "$repo_prefix" ] || return 0
+
+    if [ "$source" = manifest ]; then
+        [ -f "${MANIFEST_PARSED:-}" ] || return 0
+        while IFS='|' read -r file _; do
+            candidates+=("$file")
+        done < "$MANIFEST_PARSED"
+    else
+        candidates=("${APPLIED_PATHS[@]}")
+    fi
+
+    for file in "${candidates[@]}"; do
+        case "$file" in
+            *.sh|.githooks/*|.claude/bin/*|scripts/wp-list.py|scripts/check-claude-md-links.py) ;;
+            *) continue ;;
+        esac
+        [ -f "$SCRIPT_DIR/$file" ] && [ -x "$SCRIPT_DIR/$file" ] || continue
+        if ! unmerged=$(git -C "$SCRIPT_DIR" ls-files -u -- ":(top,literal)$file" 2>/dev/null); then
+            printf '  ⚠ %s: не удалось проверить индекс Git; команды не предлагаются.\n' "$file"
+            continue
+        fi
+        if [ -n "$unmerged" ]; then
+            printf '  ⚠ %s: в индексе неразрешённый конфликт; сначала разрешите его вручную. Команды добавления файла не предлагаются.\n' "$file"
+            continue
+        fi
+        if ! index_entries=$(git -C "$SCRIPT_DIR" ls-files --stage -- ":(top,literal)$file" 2>/dev/null); then
+            printf '  ⚠ %s: не удалось проверить режим в индексе Git; команды не предлагаются.\n' "$file"
+            continue
+        fi
+        mode=$(printf '%s\n' "$index_entries" | awk '$3 == 0 { print $1; exit }')
+        [ "$mode" = 100755 ] && continue
+        if [ -z "$mode" ]; then
+            if ! staged_delete=$(git -C "$SCRIPT_DIR" diff --cached --diff-filter=D --name-only -- ":(top,literal)$file" 2>/dev/null); then
+                printf '  ⚠ %s: не удалось проверить подготовленное удаление; команды не предлагаются.\n' "$file"
+                continue
+            fi
+            if [ -n "$staged_delete" ]; then
+                printf '  ⚠ %s: удаление уже подготовлено в Git; команда добавления файла не предлагается.\n' "$file"
+                continue
+            fi
+        fi
+        if [ "$reported" -eq 0 ]; then
+            echo "  ⚠ Git этого форка игнорирует права файла (core.fileMode=false)."
+            echo "    Для следующих исполняемых файлов шаблона нужен режим 100755 в индексе:"
+            reported=1
+        fi
+        printf '    %s (сейчас: %s)\n' "$file" "${mode:-ещё не добавлен}"
+        if [ -z "$mode" ]; then
+            printf '    git -C %q add -- %q\n' "$SCRIPT_DIR" ":(top,literal)$file"
+        fi
+        printf '    git -C %q update-index --chmod=+x -- %q\n' "$SCRIPT_DIR" "$file"
+    done
+    [ "$reported" -eq 0 ] || echo "    Выполните команды после проверки файлов; порядок важен. Затем проверьте: git ls-files --stage."
+    return 0
 }
 
 # version_compare A B — compare two plain X.Y.Z versions numerically. Prints -1, 0 or 1 (A is
@@ -916,6 +1267,37 @@ rollback_by_version() {
     [ "$cmp" = "-1" ]
 }
 
+# rollback_without_release_commit — issue #1411: the release commit is neither in the local
+# object store nor fetchable from origin. An install made with GitHub "Use this template" has
+# an origin of its own that holds no template commit, so the fetch can never succeed there.
+# In a complete (non-shallow) clone a commit that is absent locally cannot be an ancestor of
+# HEAD, so ancestry cannot show a rollback; order by manifest version instead. A network
+# failure looks the same as "not in this remote" here, so only a strictly newer release
+# counts as a normal update; equal or unreadable versions stay "cannot determine".
+# Exit codes (the same contract as detect_release_rollback): 0 - release older (a rollback),
+# 1 - release strictly newer, 2 - cannot tell (shallow clone, no manifest, equal/bad version).
+rollback_without_release_commit() {
+    local installed cmp
+    [ "$(git -C "$SCRIPT_DIR" rev-parse --is-shallow-repository 2>/dev/null)" = "false" ] || return 2
+    [ -f "$SCRIPT_DIR/update-manifest.json" ] || return 2
+    installed=$(manifest_version "$SCRIPT_DIR/update-manifest.json")
+    cmp=$(version_compare "${UPSTREAM_VERSION:-}" "$installed") || return 2
+    case "$cmp" in
+        1) return 1 ;;
+        -1) return 0 ;;
+        *) return 2 ;;
+    esac
+}
+
+# rollback_channel_hint — WP-529 Ф270 (RT2-4): the rollback warning used to send everyone to
+# IWE_UPDATE_CHANNEL=main, which from a candidate install is itself a rollback. Name the channel
+# that matches what is installed; every channel now asks for ROLLBACK when it would go back.
+rollback_channel_hint() {
+    echo "   Ставили кандидат выпуска — обновляйтесь его каналом: IWE_UPDATE_CHANNEL=rc bash update.sh"
+    echo "   Следите за основной веткой — её каналом: IWE_UPDATE_CHANNEL=main bash update.sh"
+    echo "   Любой канал, который вернёт установку назад, тоже спросит ROLLBACK."
+}
+
 # issue #863: detect when the default release channel would roll back an install
 # that is already newer than the latest published release. Fires in release
 # channel when SCRIPT_DIR is a git repo and local HEAD contains commits that are
@@ -928,7 +1310,27 @@ rollback_by_version() {
 #   1 - no rollback (release is HEAD, ahead, or, with no common ancestor, not older by version)
 #   2 - cannot determine (network/history missing, unreadable versions, a shallow clone with
 #       no visible common ancestor) -> caller must block --yes
+# A release commit that cannot be fetched from origin (#1411) is ordered by version too, see
+# rollback_without_release_commit.
 detect_release_rollback() {
+    # WP-529 Ф261 (finding 3 of the 10.11 pipeline review): an installed manifest newer than
+    # the release is a rollback whatever git ancestry says. update.sh never moves HEAD of the
+    # template folder, so a clone checked out at v0.41.11 can carry 0.42 files and a 0.42
+    # manifest; ancestry then reads "release == HEAD" and reports no rollback, and the files
+    # are rewritten without ROLLBACK. Versions are compared first, ancestry stays the second
+    # signal (equal versions, local commits ahead of the release: #863).
+    # WP-529 Ф270 (RT2-4 of the rc.2 red team): the version comparison runs on every channel.
+    # From a candidate install, IWE_UPDATE_CHANNEL=main (main still at 0.41.11 until the
+    # release merge) rewrote the files to 0.41.11 without ROLLBACK and left a mixed state.
+    local installed_version version_order
+    if [ -f "$SCRIPT_DIR/update-manifest.json" ]; then
+        installed_version=$(manifest_version "$SCRIPT_DIR/update-manifest.json")
+        if version_order=$(version_compare "${UPSTREAM_VERSION:-}" "$installed_version") \
+           && [ "$version_order" = "-1" ]; then
+            return 0
+        fi
+    fi
+    # Ancestry is a release-channel signal only: main and rc move ahead of the release by design.
     [ "$UPDATE_CHANNEL" = "release" ] || return 1
     [ -n "$RELEASE_SHA" ] || return 1
     git -C "$SCRIPT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
@@ -969,7 +1371,8 @@ print(sha)') || return 2
     # Ensure the release commit object is available locally for merge-base.
     if ! git -C "$SCRIPT_DIR" cat-file -e "$release_sha" 2>/dev/null; then
         if ! git -C "$SCRIPT_DIR" fetch --quiet origin "$release_sha" 2>/dev/null; then
-            return 2
+            rollback_without_release_commit
+            return $?
         fi
     fi
 
@@ -1046,20 +1449,45 @@ report_author_skip() {
     return 0
 }
 
+# Author hosts can keep workspace .claude/ subdirectories as a read-only mirror
+# delivered from the author's own config repository (e.g. hooks/, skills/,
+# scripts/ are r-x, refreshed by another sync). A NEW template file there used
+# to hit `cp: Permission denied` and abort the whole run with the
+# .update-incomplete marker left behind — the marker of 22.10 then blocked the
+# morning Strategist for ten days (WP-568 F11). In author_mode such a target is
+# skipped with one line; outside author_mode a read-only workspace stays a real
+# error, as before.
+AUTHOR_SKIP_READONLY=0
+AUTHOR_READONLY_SEEN=$'\n'   # paths already reported: Step 6 and repair_pass meet the same file in one run
+skip_author_readonly_target() {  # <fpath> <dst>; 0 = skipped, caller continues
+    local fpath="$1" dst="$2" dir
+    is_author_mode || return 1
+    dir=$(dirname "$dst")
+    while [ ! -d "$dir" ] && [ "$dir" != "/" ] && [ "$dir" != "." ]; do
+        dir=$(dirname "$dir")
+    done
+    [ -w "$dir" ] && [ -x "$dir" ] && return 1
+    case "$AUTHOR_READONLY_SEEN" in *$'\n'"$fpath"$'\n'*) return 0 ;; esac
+    AUTHOR_READONLY_SEEN="$AUTHOR_READONLY_SEEN$fpath"$'\n'
+    echo "  ⚠ $fpath — author_mode: каталог рабочей копии только для чтения ($dir), новый файл не создан; доставьте его своим источником этого каталога"
+    AUTHOR_SKIP_READONLY=$((AUTHOR_SKIP_READONLY + 1))
+    return 0
+}
+
 report_author_skip_summary() {
-    local total=$((AUTHOR_SKIP_AUTHORED + AUTHOR_SKIP_STALE + AUTHOR_SKIP_UNKNOWN))
+    local total=$((AUTHOR_SKIP_AUTHORED + AUTHOR_SKIP_STALE + AUTHOR_SKIP_UNKNOWN + AUTHOR_SKIP_READONLY))
     [ "$total" -gt 0 ] || return 0
     echo ""
-    echo "  author_mode: пропущено $total файл(ов) — авторских $AUTHOR_SKIP_AUTHORED, отставших $AUTHOR_SKIP_STALE, неизвестно $AUTHOR_SKIP_UNKNOWN"
+    echo "  author_mode: пропущено $total файл(ов) — авторских $AUTHOR_SKIP_AUTHORED, отставших $AUTHOR_SKIP_STALE, неизвестно $AUTHOR_SKIP_UNKNOWN, в каталогах только для чтения $AUTHOR_SKIP_READONLY"
     if [ "$AUTHOR_SKIP_STALE" -gt 0 ] && [ "$REFRESH_STALE" != "true" ]; then
         echo "  Отставшие можно обновить автоматически (с бэкапом): bash update.sh --refresh-stale"
     fi
     apply_refresh_stale
 }
 
-# --refresh-stale (stage B, WP-7 F71): применяется ПОСЛЕ полной классификации —
-# предохранитель консенсуса 14.08 «блокировка при неизвестно > 0» требует знать
-# все вердикты до первой записи, поэтому применение живёт на сводке, не в цикле.
+# --refresh-stale (stage B, WP-7 F71): applied AFTER the full classification —
+# the 14.08 consensus safeguard "block when unknown > 0" requires knowing
+# all verdicts before the first write, so applying lives on the summary, not in the loop.
 apply_refresh_stale() {
     [ "$REFRESH_STALE" = "true" ] || return 0
     if [ "$AUTHOR_SKIP_UNKNOWN" -gt 0 ]; then
@@ -1092,10 +1520,43 @@ apply_refresh_stale() {
     echo "  --refresh-stale: обновлено $refreshed из ${#AUTHOR_STALE_PAIRS[@]}, бэкап: $backup_root"
 }
 
-# --apply-settings-merge (stage B): применяется независимо от того, менялся ли
-# settings.json шаблона в ЭТОМ прогоне — живой e2e-прогон 14.08 показал, что
-# пользовательский путь «увидел предпросмотр → перезапустил с флагом» иначе
-# делает ничего (шаблон уже обновлён прошлым прогоном, файл не в UPDATED).
+# Interactive "y" at the update prompt (issue #1487 follow-up, 0.42.2-rc.2): the preview-only path
+# left a new platform hook (memory-write-permission.sh, #1626) unregistered in the workspace
+# settings.json until the pilot re-ran with --apply-settings-merge, and the preview did not name that
+# command. A confirmed update now registers hooks/permissions the template added, but only when the
+# merge is purely additive: no conflicting user value and no withdrawn platform default would be
+# replaced. Anything else stays a preview with the command named. --no-settings-merge opts out.
+settings_merge_report_is_additive_only() {
+    local report_file="$1"
+    "$PY_BIN" - "$report_file" <<'PY' 2>/dev/null
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    r = json.load(handle)
+additive = not r["conflicts"] and not r.get("retired_defaults_replaced")
+sys.exit(0 if additive else 1)
+PY
+}
+
+enable_additive_settings_merge_on_confirmation() {
+    [ "$APPLY_SETTINGS_MERGE" = "true" ] && return 0
+    [ "$NO_SETTINGS_MERGE" = "true" ] && return 0
+    $AUTO_YES && return 0
+    local src="$SCRIPT_DIR/.claude/settings.json"
+    local dst="$WORKSPACE_DIR/.claude/settings.json"
+    [ -f "$src" ] && [ -f "$dst" ] || return 0
+    cmp -s "$src" "$dst" && return 0
+    local probe_file
+    probe_file=$(build_settings_merge_report "$src" "$dst" "$TMPDIR_UPDATE/settings-merge-probe-confirm.json") || return 0
+    settings_merge_report_is_quiet "$probe_file" && return 0
+    settings_merge_report_is_additive_only "$probe_file" || return 0
+    echo "  .claude/settings.json — вы подтвердили обновление: добавляю новые хуки и разрешения платформы; уже существующие платформенные хуки приводятся к версии платформы (охват и таймаут); резервная копия — в .backups/ рабочей папки"
+    APPLY_SETTINGS_MERGE=true
+}
+
+# --apply-settings-merge (stage B): applied regardless of whether the template's
+# settings.json changed in THIS run — the live e2e run of 14.08 showed that
+# the user path "saw the preview → re-ran with the flag" otherwise
+# does nothing (the template was already updated by the previous run, the file is not in UPDATED).
 apply_settings_merge_if_requested() {
     [ "$APPLY_SETTINGS_MERGE" = "true" ] || return 0
     local src="$SCRIPT_DIR/.claude/settings.json"
@@ -1113,11 +1574,17 @@ apply_settings_merge_if_requested() {
         echo "  ⚠ --apply-settings-merge: python3 или $applier недоступны — слияние не применено"
         return 0
     fi
-    local apply_rc=0 apply_out
+    local apply_rc=0 apply_out dst_before
+    dst_before=$(hash_file "$dst")
     apply_out=$(bash "$applier" "$src" "$dst" "$PY_BIN" 2>&1) || apply_rc=$?
     printf '%s\n' "$apply_out" | sed 's/^/    /'
-    if [ "$apply_rc" -eq 0 ]; then
+    if [ "$apply_rc" -eq 0 ] && [ "$(hash_file "$dst")" = "$dst_before" ]; then
+        # Own hooks keep the file different from the template while the merge adds nothing; the
+        # line said "обновлён" after every rollback re-run (WP-529 Ф270, RT5-4 of the rc.5 red team).
+        echo "  .claude/settings.json — слияние ничего не изменило, файл прежний"
+    elif [ "$apply_rc" -eq 0 ]; then
         echo "  ✓ .claude/settings.json — обновлён слиянием (--apply-settings-merge)"
+        explain_applied_settings_merge "$apply_out"
     else
         echo "  ⚠ .claude/settings.json — слияние не применено (см. причину выше), workspace-копия цела"
         report_settings_merge_preview "$src" "$dst"
@@ -1129,26 +1596,133 @@ apply_settings_merge_if_requested() {
 # next to the real file and report the differences. The real settings.json is
 # intentionally left untouched (bug-2026-07-11 clobber guard stays in force);
 # auto-apply is a separate flag-gated stage B.
-report_settings_merge_preview() {
-    local src="$1" dst="$2"
+#
+# Split into build + print (issue #1089) so report_settings_merge_drift can
+# inspect the counts before deciding whether to warn at all, without running
+# the merger script twice in the common (quiet) case.
+#
+# preview_path is an explicit parameter, not a hardcoded workspace path
+# (cold review, Fable): the merger ALWAYS writes its merged candidate to
+# whatever path it's given (settings-merge-preview.py:217-228, unconditional
+# atomic write) -- a caller that only wants to know whether there's drift,
+# without actually offering a candidate file to the pilot, must pass a
+# throwaway path, never the real $WORKSPACE_DIR/.claude/settings.merged.preview.json.
+# The first version of this function hardcoded that real path here, so the
+# probe call in report_settings_merge_drift left a stray file behind on
+# every quiet run and silently wrote one during --check too, contradicting
+# its own "предпросмотр не записан" message.
+build_settings_merge_report() {
+    local src="$1" dst="$2" preview_path="$3"
     local merger="$SCRIPT_DIR/.claude/scripts/settings-merge-preview.py"
-    py_available && [ -f "$merger" ] || return 0
-    local preview="$WORKSPACE_DIR/.claude/settings.merged.preview.json"
+    py_available && [ -f "$merger" ] || return 1
     local report_file="$TMPDIR_UPDATE/settings-merge-report.json"
-    if ! "$PY_BIN" "$merger" "$src" "$dst" "$preview" > "$report_file" 2>/dev/null; then
-        echo "    ⚠ предпросмотр слияния не построен (битый JSON в одном из файлов)"
-        return 0
-    fi
+    "$PY_BIN" "$merger" "$src" "$dst" "$preview_path" > "$report_file" 2>/dev/null || return 1
+    printf '%s\n' "$report_file"
+}
+
+print_settings_merge_report() {
+    local report_file="$1"
     "$PY_BIN" - "$report_file" <<'PY' 2>/dev/null || true
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as handle:
     r = json.load(handle)
 print(f"    → предпросмотр слияния: {r['preview']}")
 print(f"    + из шаблона: ключей {r['keys_added_from_template']}, hook-записей {r['hooks_added_from_template']}, permissions {r['permissions_added_from_template']}")
+if r.get("hooks_only_in_workspace"):
+    print(f"    ℹ️  в вашей копии есть {r['hooks_only_in_workspace']} hook-записей, которых сейчас нет в шаблоне (может быть обычной личной настройкой)")
+if r.get("retired_defaults_replaced"):
+    print("    ⚠ режим правок агента: старая установка разрешала агенту менять файлы без вашего подтверждения"
+          " (так её настраивала платформа до 0.38.4); слияние вернёт обычный режим с подтверждением:"
+          " bash update.sh --apply-settings-merge")
+if r.get("hooks_regrouped"):
+    print(f"    + хуков, которые шаблон перенёс в другую группу: {r['hooks_regrouped']} (дубль не появится)")
 if r["conflicts"]:
     print(f"    ⚠ конфликты (оставлено ваше значение): {', '.join(r['conflicts'])}")
+print("    Применить слияние (с резервной копией): bash update.sh --apply-settings-merge")
 PY
+}
+
+# explain_applied_settings_merge APPLY_OUTPUT — after the merge was applied, the plain-words line for
+# a permission value the platform withdrew (WP-529 Ф270, finding 1 of the rc.14 red team: an install
+# made by 0.36–0.38.3 kept acceptEdits after the update, and the only trace was the machine word
+# "conflicts"). The applier prints the merger's JSON report as its first line.
+explain_applied_settings_merge() {
+    printf '%s\n' "$1" | "$PY_BIN" -c '
+import json, sys
+r = {}
+for line in sys.stdin:
+    if line.lstrip().startswith("{"):
+        try:
+            r = json.loads(line)
+            break
+        except ValueError:
+            continue
+if r.get("retired_defaults_replaced"):
+    print("  ✓ Режим правок агента: агент снова спрашивает подтверждение перед изменением файлов."
+          " В общих настройках стоял режим правок без подтверждения — платформа ставила его сама до 0.38.4.")
+    print("    Если этот режим нужен вам, держите его в личных настройках .claude/settings.local.json"
+          " (обновление их не трогает): \"defaultMode\": \"acceptEdits\" в разделе permissions.")
+' 2>/dev/null || true
+}
+
+report_settings_merge_preview() {
+    local src="$1" dst="$2"
+    local report_file
+    report_file=$(build_settings_merge_report "$src" "$dst" \
+        "$WORKSPACE_DIR/.claude/settings.merged.preview.json") || {
+        echo "    ⚠ предпросмотр слияния не построен (битый JSON в одном из файлов)"
+        return 0
+    }
+    print_settings_merge_report "$report_file"
     return 0
+}
+
+# True (exit 0) only when the merge would add nothing from the template,
+# leave no conflicting existing value, and the workspace has no hook entry
+# the template no longer mentions -- i.e. workspace and template agree on
+# content even though the raw bytes/array order differ (issue #1089). The
+# hooks_only_in_workspace check (cold review, Fable) is the one case the
+# earlier byte-for-byte `cmp -s` caught by accident and this content-aware
+# check otherwise missed: template drops a hook, workspace still has it.
+settings_merge_report_is_quiet() {
+    local report_file="$1"
+    "$PY_BIN" - "$report_file" <<'PY' 2>/dev/null
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    r = json.load(handle)
+quiet = (
+    r["keys_added_from_template"] == 0
+    and r["hooks_added_from_template"] == 0
+    and r["permissions_added_from_template"] == 0
+    and r.get("hooks_only_in_workspace", 0) == 0
+    and not r.get("retired_defaults_replaced")
+    and r.get("hooks_regrouped", 0) == 0
+    and not r["conflicts"]
+)
+sys.exit(0 if quiet else 1)
+PY
+}
+
+# One phrase for the drift warning, chosen by the merge report: what the workspace settings.json
+# carries (or lacks) that makes update.sh leave it alone. The warning used to say "own hooks"
+# every time, also for an install with only an own value, an old platform value or nothing own
+# (finding 4 of the rc.2 check of 0.42.2).
+settings_drift_summary() {
+    "$PY_BIN" - "$1" <<'PY' 2>/dev/null
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    r = json.load(handle)
+parts = []
+if r.get("hooks_only_in_workspace", 0) > 0:
+    parts.append("в ней есть ваши хуки, которых нет в шаблоне")
+if r.get("conflicts"):
+    parts.append("в ней ваши значения настроек, отличные от шаблона")
+if r.get("retired_defaults_replaced"):
+    parts.append("в ней значение, которое платформа ставила раньше и позже отозвала")
+if not parts:
+    parts.append("своих хуков и значений в ней нет, она отстаёт от шаблона")
+print("; ".join(parts))
+PY
 }
 
 # The settings merge warning must compare the template with the workspace, not
@@ -1162,11 +1736,35 @@ report_settings_merge_drift() {
     [ -f "$src" ] && [ -f "$dst" ] || return 0
     cmp -s "$src" "$dst" && return 0
 
-    echo "  ⚠ .claude/settings.json — платформа обновила hooks/permissions, workspace-копия НЕ тронута (несёт пользовательские хуки)."
+    # issue #1089: a byte-for-byte mismatch can still be the same set of
+    # hooks/permissions in a different array order. Probe the merge into a
+    # throwaway file first -- NEVER the real workspace preview path (cold
+    # review, Fable: the merger writes unconditionally, so building the
+    # report with the real path here would create/overwrite that file on
+    # every run, including a quiet one and a --check one, regardless of
+    # whether anything is actually shown to the pilot). When the merger
+    # agrees there is nothing to report, skip the warning silently -- same
+    # as the cmp -s match above. A merger failure does NOT count as quiet
+    # (that would hide real drift behind a parse error); it falls through
+    # to the existing warn path below.
+    local probe_file quiet=false summary="сравнить её с шаблоном не удалось"
+    if probe_file=$(build_settings_merge_report "$src" "$dst" \
+        "$TMPDIR_UPDATE/settings-merge-probe.json"); then
+        settings_merge_report_is_quiet "$probe_file" && quiet=true
+        summary=$(settings_drift_summary "$probe_file") || summary="что в ней своё, определить не удалось"
+    fi
+    $quiet && return 0
+
+    echo "  ⚠ .claude/settings.json — платформа обновила hooks/permissions, workspace-копия НЕ тронута ($summary)."
     if $CHECK_ONLY; then
         echo "    Режим --check: предпросмотр не записан. Запустите update.sh без --check, чтобы получить безопасный план слияния."
         return 0
     fi
+    # Real preview, real path -- only reached when there is something to
+    # show and we are actually allowed to write it. A second merger run
+    # (the probe above already ran once) is the price of keeping the
+    # throwaway probe from ever touching the workspace; this path is the
+    # rare one (real drift), not the common one (quiet).
     report_settings_merge_preview "$src" "$dst"
 }
 
@@ -1191,6 +1789,15 @@ fi
 WORKSPACE_DIR="$(dirname "$SCRIPT_DIR")"
 RULES_BACKUP_RUN=""
 RULES_SAFE_TO_UPDATE="|"
+HOOKS_BACKUP_RUN=""
+HOOK_BACKUP_FILE=""
+HOOKS_REPLACED=()
+# Governance repositories whose own pre-commit never calls the secret scan (issue #1670, point 4).
+SECRET_SCAN_GAPS=()
+SKILLS_BACKUP_RUN=""
+SKILLS_REPLACED=()
+PLATFORM_BACKUP_FILE=""
+SKILL_RENDER_USER_SPACE=0
 MEMORY_BACKUP_RUN=""
 # The record of installed memory versions, proof (a) of the memory policy (issues #965/#967).
 # The workspace is not a git repository: the record stays local to this installation.
@@ -1339,6 +1946,158 @@ begin_update_transaction() {
         } > "$UPDATE_INCOMPLETE_MARKER"
     fi
     UPDATE_TRANSACTION_STARTED=true
+}
+
+# WP-529 F244: read-only classification of the configuration, shared by
+# require_env_before_update() and --check, so a preview cannot report green for
+# an install the real run refuses. Prints the reason on stdout. Returns 0 when
+# the config is usable (workspace file or legacy migration), 1 when it blocks
+# the update outright, 2 when it is missing — the apply gate then writes a
+# draft and still stops. Never writes anything.
+env_preflight_reason() {
+    if [ -L "$WORKSPACE_DIR/.exocortex.env" ]; then
+        echo ".exocortex.env является символической ссылкой: $WORKSPACE_DIR/.exocortex.env"
+        return 1
+    fi
+    if [ -e "$WORKSPACE_DIR/.exocortex.env" ]; then
+        [ -f "$WORKSPACE_DIR/.exocortex.env" ] && return 0
+        echo ".exocortex.env существует, но не является обычным файлом: $WORKSPACE_DIR/.exocortex.env"
+        return 1
+    fi
+    if [ -L "$SCRIPT_DIR/.exocortex.env" ]; then
+        echo "legacy .exocortex.env является символической ссылкой: $SCRIPT_DIR/.exocortex.env"
+        return 1
+    fi
+    [ -f "$SCRIPT_DIR/.exocortex.env" ] && return 0  # legacy migration
+    echo "отсутствует .exocortex.env: обновление создаст черновик и остановится до его заполнения: $WORKSPACE_DIR/.exocortex.env"
+    return 2
+}
+
+# #1028: a missing configuration used to be generated in Step 5b, after the
+# template and workspace CLAUDE.md had already changed. Stop before any apply
+# or repair-pass write, and leave a private draft for the operator to complete.
+require_env_before_update() {
+    local reason env_status=0
+    reason=$(env_preflight_reason) || env_status=$?
+    case "$env_status" in
+        0) return 0 ;;
+        1) echo "ОШИБКА: $reason" >&2
+           exit "$EXIT_RUNTIME" ;;
+    esac
+
+    # setup.sh and some consumers source this file as shell. Their other
+    # readers treat values as raw text, so shell escaping would corrupt paths.
+    # Decline automatic generation when a detected value cannot round-trip in
+    # plain double quotes; the operator can supply a safe config explicitly.
+    local draft claude_path user_name value
+    claude_path=$(command -v claude 2>/dev/null || echo 'claude')
+    user_name=$(id -un 2>/dev/null || true)
+    for value in "$WORKSPACE_DIR" "$HOME" "$claude_path" "$user_name"; do
+        case "$value" in
+            *'$'*|*'`'*|*'"'*|*'\'*|*$'\n'*|*$'\r'*)
+                echo "ОШИБКА: путь или имя содержит символы, опасные для автосоздания .exocortex.env; обновление не начато." >&2
+                echo "  Создайте $WORKSPACE_DIR/.exocortex.env вручную с безопасно записанными значениями и повторите обновление." >&2
+                exit "$EXIT_RUNTIME"
+                ;;
+        esac
+    done
+    draft=$(mktemp "$WORKSPACE_DIR/.exocortex.env.tmp.XXXXXX") || {
+        echo "ОШИБКА: не удалось подготовить черновик .exocortex.env; обновление не начато." >&2
+        exit "$EXIT_RUNTIME"
+    }
+    if ! chmod 600 "$draft"; then
+        rm -f "$draft"
+        echo "ОШИБКА: не удалось защитить черновик .exocortex.env; обновление не начато." >&2
+        exit "$EXIT_RUNTIME"
+    fi
+    if ! cat > "$draft" <<ENVEOF
+# Exocortex configuration (draft generated before update.sh applies files)
+# Check GITHUB_USER and other values, then rerun update.sh. Do not commit.
+GITHUB_USER="your-username"
+WORKSPACE_DIR="$WORKSPACE_DIR"
+CLAUDE_PATH="$claude_path"
+CLAUDE_PROJECT_SLUG="$(iwe_claude_project_slug "$WORKSPACE_DIR")"
+TIMEZONE_HOUR="4"
+TIMEZONE_DESC="4:00 (местное время)"
+HOME_DIR="$HOME"
+USER_NAME="$user_name"
+L4_BACKEND=
+L4_DATABASE_URL=
+ENVEOF
+    then
+        rm -f "$draft"
+        echo "ОШИБКА: не удалось записать черновик .exocortex.env; обновление не начато." >&2
+        exit "$EXIT_RUNTIME"
+    fi
+    # Same-directory hard link publishes the complete 0600 draft only when the
+    # destination is still absent; a concurrent creator wins without overwrite.
+    if ! ln "$draft" "$WORKSPACE_DIR/.exocortex.env" 2>/dev/null; then
+        rm -f "$draft"
+        echo "ОШИБКА: не удалось создать .exocortex.env без перезаписи; обновление не начато." >&2
+        exit "$EXIT_RUNTIME"
+    fi
+    rm -f "$draft"
+    echo "ОШИБКА: отсутствует .exocortex.env; обновление не начато, остальные файлы установки не менялись." >&2
+    echo "  Черновик создан с правами 600: $WORKSPACE_DIR/.exocortex.env" >&2
+    echo "  Укажите свой GITHUB_USER и проверьте пути/время в этом файле." >&2
+    printf '  Затем повторите тот же канал: IWE_UPDATE_CHANNEL=%s bash %q --yes\n' \
+        "$UPDATE_CHANNEL" "$SCRIPT_DIR/update.sh" >&2
+    exit "$EXIT_RUNTIME"
+}
+
+# issue #1326 item 4: a .backups/ root the update can't write into used to be
+# discovered mid-apply, by the first backup call that happened to need it —
+# some files already replaced by then. Stop before Step 5 touches anything.
+#
+# WP-529 F244: read-only classification shared with --check. Returns 1 when
+# .backups has the wrong type (the gate refuses outright), 2 when the permission
+# bits say the write will fail. Bits are a necessary condition only, so on 2 the
+# gate still goes through its own mkdir -p and real write probe.
+backup_root_preflight_reason() {
+    local backup_root="$WORKSPACE_DIR/.backups" parent
+    if [ -L "$backup_root" ]; then
+        echo ".backups является символической ссылкой: $backup_root"
+        return 1
+    fi
+    if [ -e "$backup_root" ] && [ ! -d "$backup_root" ]; then
+        echo ".backups существует, но не является каталогом: $backup_root"
+        return 1
+    fi
+    if [ -d "$backup_root" ]; then
+        [ -w "$backup_root" ] && [ -x "$backup_root" ] && return 0
+        echo "каталог резервных копий недоступен на запись: $backup_root"
+        return 2
+    fi
+    parent=$(dirname "$backup_root")
+    [ -w "$parent" ] && [ -x "$parent" ] && return 0
+    echo "не удалось создать каталог резервных копий: $backup_root"
+    return 2
+}
+
+require_backup_root_writable() {
+    local backup_root="$WORKSPACE_DIR/.backups" probe reason type_status=0
+    reason=$(backup_root_preflight_reason) || type_status=$?
+    if [ "$type_status" -eq 1 ]; then
+        echo "ОШИБКА: $reason" >&2
+        exit "$EXIT_RUNTIME"
+    fi
+    if ! mkdir -p "$backup_root" 2>/dev/null; then
+        echo "ОШИБКА: не удалось создать каталог резервных копий: $backup_root" >&2
+        echo "  Обновление не начато, файлы не менялись." >&2
+        exit "$EXIT_RUNTIME"
+    fi
+    # Re-check right after mkdir -p: narrows (does not close) the window
+    # where something swaps the path between the checks above and here.
+    if [ -L "$backup_root" ] || [ ! -d "$backup_root" ]; then
+        echo "ОШИБКА: .backups изменился во время проверки: $backup_root" >&2
+        exit "$EXIT_RUNTIME"
+    fi
+    probe=$(mktemp -d "$backup_root/.write-probe.XXXXXXXXXX" 2>/dev/null) || {
+        echo "ОШИБКА: каталог резервных копий недоступен на запись: $backup_root" >&2
+        echo "  Обновление не начато, файлы не менялись. Проверьте права доступа и повторите." >&2
+        exit "$EXIT_RUNTIME"
+    }
+    rmdir "$probe" 2>/dev/null || true
 }
 
 finish_update_transaction() {
@@ -2009,6 +2768,99 @@ backfill_legacy_agent_fault_shims() {
     apply_legacy_agent_fault_shims "$governance_dir"
 }
 
+# WP-529 (0.43 rc.2, rollback row): after a ROLLBACK the governance hooks of the
+# newer release still call programs the older one does not deliver, and the older
+# installer keeps any hook that differs from its own copy. Which hooks the user
+# never edited is only knowable before apply, while the newer seed and history
+# list are on disk.
+ROLLBACK_UNTOUCHED_HOOKS=""
+
+remember_untouched_governance_hooks() {
+    local governance_repo history hook target
+    governance_repo=$(effective_governance_repo) || return 0
+    history="$SCRIPT_DIR/scripts/governance-hooks-history.sha256"
+    for hook in pre-commit pre-push; do
+        target="$WORKSPACE_DIR/$governance_repo/.githooks/$hook"
+        [ -f "$target" ] && [ ! -L "$target" ] || continue
+        if cmp -s "$SCRIPT_DIR/seed/strategy/.githooks/$hook" "$target" \
+            || { [ -f "$history" ] && grep -qxF "$(hash_file "$target")  $hook" "$history"; }; then
+            ROLLBACK_UNTOUCHED_HOOKS="$ROLLBACK_UNTOUCHED_HOOKS $hook"
+        fi
+    done
+}
+
+# refuse_rollback_with_kimi_guards — 0.43 code audit, finding install-1: the Kimi guards live in the
+# user's own Kimi config (setup/install-kimi-guards.py adds a block that runs this workspace's
+# .codex/hooks/kimi_guard_adapter.py). A rollback to a release without the adapter moves it away, the
+# block stays (an update never edits that config), and the block then denies every Kimi action in the
+# workspace; the installer that removes it is gone too. So a rollback to a release whose manifest
+# (MANIFEST) has no adapter stops before any change while a block of this workspace is in a Kimi config,
+# and names the command to remove it first. Returns 0 when the rollback may go on; exits otherwise.
+refuse_rollback_with_kimi_guards() {
+    local installer="$SCRIPT_DIR/setup/install-kimi-guards.py" found rc=0
+    [ -f "$installer" ] && py_available || return 0
+    manifest_sha256_of "$MANIFEST" .codex/hooks/kimi_guard_adapter.py >/dev/null && return 0
+    found=$("$PY_BIN" "$installer" --workspace "$WORKSPACE_DIR" --check-any 2>/dev/null) || rc=$?
+    case "$rc" in
+        0)
+            echo "🔴 Остановлено: к этой папке подключены защитные проверки Kimi, а в выпуске v$UPSTREAM_VERSION их нет." >&2
+            echo "   После возврата Kimi отказывал бы в любом действии в папке IWE. Файлы настроек Kimi с проверками:" >&2
+            printf '     %s\n' "$found" >&2
+            echo "   Сначала отключите проверки (ваши настройки Kimi обновление не меняет), затем повторите возврат:" >&2
+            echo "     \"$PY_BIN\" \"$installer\" --workspace \"$WORKSPACE_DIR\" --remove" >&2
+            exit "$EXIT_USAGE"
+            ;;
+        1) return 0 ;;
+        *)
+            echo "⚠ Не удалось проверить, подключены ли защитные проверки Kimi к этой папке. Если подключали, до возврата отключите их:"
+            echo "    \"$PY_BIN\" \"$installer\" --workspace \"$WORKSPACE_DIR\" --remove"
+            ;;
+    esac
+}
+
+# restore_rolled_back_governance_hooks GOVERNANCE_DIR — put the target release's
+# copy over every hook remembered as untouched. An edited hook stays; if it calls
+# the inbox gate, which the target release does not deliver, say how to replace it.
+restore_rolled_back_governance_hooks() {
+    local governance_dir="$1" hook source_hook target
+    for hook in pre-commit pre-push; do
+        source_hook="$SCRIPT_DIR/seed/strategy/.githooks/$hook"
+        target="$governance_dir/.githooks/$hook"
+        [ -f "$target" ] && [ ! -L "$target" ] && [ -d "$governance_dir/.githooks" ] || continue
+        cmp -s "$source_hook" "$target" && continue
+        case " $ROLLBACK_UNTOUCHED_HOOKS " in
+            *" $hook "*)
+                atomic_copy_executable "$source_hook" "$target" || return 1
+                echo "  ✓ $hook репозитория управления возвращён к версии этого релиза."
+                ;;
+            *)
+                if grep -q 'wp-inbox-close-gate' "$target" && [ ! -f "$SCRIPT_DIR/scripts/wp-inbox-close-gate.sh" ]; then
+                    echo "  ⚠ $hook репозитория управления изменён вами и вызывает программу, которой в этом релизе нет:"
+                    echo "    закрытие рабочего продукта будет отклоняться. Заменить копией релиза (ваши правки пропадут):"
+                    echo "    cp \"$source_hook\" \"$target\""
+                fi
+                ;;
+        esac
+    done
+}
+
+# restore_rollback_hooks_before_manifest — 0.43 code audit, finding install-2: the hooks were
+# returned to the target release in the post-apply backfill, after Step 6e had written the target
+# manifest. A run interrupted in between left the newer hooks behind, and the rerun saw no rollback
+# (the manifest already named the older release) and ran the older updater and installer, which keep a
+# hook that differs from their own copy: every commit archiving an inbox was refused for want of
+# wp-inbox-close-gate.sh. Called before Step 6e: an interruption before the manifest is written makes
+# the rerun a rollback again. Non-zero when a hook could not be written; the caller stops the run.
+restore_rollback_hooks_before_manifest() {
+    local governance_repo governance_dir
+    [ "${ROLLBACK_DETECTED:-false}" = true ] || return 0
+    governance_repo=$(effective_governance_repo) || return 0
+    governance_dir="$WORKSPACE_DIR/$governance_repo"
+    [ -d "$governance_dir/.githooks" ] && [ ! -L "$governance_dir" ] && [ ! -L "$governance_dir/.githooks" ] \
+        || return 0
+    restore_rolled_back_governance_hooks "$governance_dir"
+}
+
 backfill_platform_hooks() {
     local governance_repo="${EFFECTIVE_GOVERNANCE_REPO:-$(effective_governance_repo)}"
     local governance_dir="$WORKSPACE_DIR/$governance_repo"
@@ -2077,6 +2929,18 @@ backfill_platform_hooks() {
         bash "$target_installer" "$governance_dir"; then
         return 1
     fi
+    # issue #1670, point 4: the installer keeps a pre-commit of the user's own; when it never calls
+    # the secret scan, the final summary says so (the installer already printed the line to add).
+    # An installer of an older release (after a ROLLBACK) reads the flag as a repository path.
+    local secret_scan_rc=0
+    if grep -q -- '--check-secret-scan' "$target_installer"; then
+        IWE_TEMPLATE="$SCRIPT_DIR" IWE_ROOT="$WORKSPACE_DIR" \
+            bash "$target_installer" --check-secret-scan "$governance_dir" || secret_scan_rc=$?
+    fi
+    if [ "$secret_scan_rc" -eq 3 ]; then
+        SECRET_SCAN_GAPS+=("$governance_repo")
+    fi
+    return 0
 }
 
 backfill_executor_catalog() {
@@ -2207,25 +3071,105 @@ backfill_governance_seed_script() {
     fi
 }
 
-backfill_derived_snapshot_updater() {
-    backfill_governance_seed_script "scripts/update-derived-snapshot.py"
+# ds_publish_version FILE — print the "# ds-publish version: N" stamp of FILE as a
+# plain decimal (leading zeros dropped) and return 0; return 1 when FILE has no
+# well-formed stamp. Only the FIRST line starting with "# ds-publish version:" is
+# considered and it must match ^# ds-publish version: ([0-9]+)$ exactly: a
+# malformed first stamp ("1a", trailing text, CRLF) means "no stamp", it is never
+# rescued by a later well-formed line. More than 9 digits is also "no stamp": the
+# value is compared with shell arithmetic and must not overflow.
+ds_publish_version() {
+    local line digits
+    line=$(grep -m1 '^# ds-publish version:' "$1" 2>/dev/null) || return 1
+    case "$line" in
+        "# ds-publish version: "*) digits=${line#"# ds-publish version: "} ;;
+        *) return 1 ;;
+    esac
+    case "$digits" in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#digits}" -le 9 ] || return 1
+    printf '%s\n' "$((10#$digits))"
 }
 
-backfill_day_open_fault_reader() {
-    backfill_governance_seed_script "scripts/day-open-llm-fill.py"
-}
-
-backfill_executor_catalog_generator() {
-    backfill_governance_seed_script "scripts/generate-executor-catalog.py"
+# replace_ds_publish_with_backup TARGET SOURCE GOVERNANCE_REPO REASON — keep a copy
+# of TARGET under .backups/ds-publish-pre-update/ (the file is usually untracked, so
+# git has no copy of it), then replace it with SOURCE. Returns 1 and leaves TARGET
+# as it was when the backup cannot be made.
+replace_ds_publish_with_backup() {
+    local target_path="$1" source_path="$2" governance_repo="$3" reason="$4"
+    local backup_dir
+    backup_dir="$WORKSPACE_DIR/.backups/ds-publish-pre-update/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    if [ -L "$WORKSPACE_DIR/.backups" ] || ! mkdir -p "$backup_dir" \
+       || ! cp -p "$target_path" "$backup_dir/ds-publish.sh"; then
+        echo "  ✗ scripts/ds-publish.sh: не удалось сделать резервную копию, прежняя копия остаётся." >&2
+        return 1
+    fi
+    echo "  ↳ backup: $target_path → $backup_dir/ds-publish.sh"
+    atomic_copy_executable "$source_path" "$target_path" || return 1
+    echo "  ⟳ scripts/ds-publish.sh: $reason — заменена на текущую в $governance_repo."
 }
 
 # ds-publish.sh (issue #941): strategist.sh publishes its commits through
-# $governance/scripts/ds-publish.sh, which the template never shipped. Delivered only
-# when the governance repo has no such file: an existing one is not ours to replace
-# (an installation may keep its own, larger publisher at the same path).
+# $governance/scripts/ds-publish.sh, which the template never shipped. Missing copy →
+# delivered. Existing copy → decided by its version stamp (issue #1280):
+#   installed stamp <  shipped stamp → an older template copy: replaced, backup kept;
+#   installed stamp >= shipped stamp → never touched, even if the content differs
+#                                      (that is a deliberate local edit);
+#   no (well-formed) stamp           → migration from the pre-stamp era: a copy whose
+#                                      sha256 is on known_old_publishers was shipped
+#                                      by this template and is replaced; any other
+#                                      unstamped file is the user's own publisher —
+#                                      kept, with a loud warning.
 backfill_ds_publish() {
     local governance_repo="${EFFECTIVE_GOVERNANCE_REPO:-$(effective_governance_repo)}"
     local target_path="$WORKSPACE_DIR/$governance_repo/scripts/ds-publish.sh"
+    # FROZEN (issue #1280): no new entries. Every version of
+    # seed/strategy/scripts/ds-publish.sh shipped BEFORE the version stamp existed,
+    # i.e. the whole pre-stamp git history of that file (issue #1003, #1288; the
+    # last one, 19649ea8..., is the copy shipped 15.10-26.10). A hash list was a
+    # trap by construction -- every seed edit minted a hash that was not on it yet
+    # and stranded installs on a stale copy. The "# ds-publish version:" stamp
+    # replaces it; this list only recognises the unstamped legacy copies.
+    local known_old_publishers="dd9a0e7a3116281763b26a351904f5e21de8d730559a1a77dd2a248f2a986730 a86c3f628c06e8b7fe8d7a338c01ff0d7a0794751b4ce1a27affbb11295b2a36 13af55c37bfbf2c74fc4c6d9ac446758a28fc8e727b8f169c96920babc90115e 19649ea85169a92d20890fe68cb97182c53f5616675010edbf428b3eea75ce03"
+    local source_path="$SCRIPT_DIR/seed/strategy/scripts/ds-publish.sh"
+    local target_hash shipped_version installed_version
+    if [ -f "$target_path" ] && [ ! -L "$target_path" ] && [ ! -L "$(dirname "$target_path")" ] \
+       && [ -f "$source_path" ] && [ ! -L "$source_path" ]; then
+        if ! shipped_version=$(ds_publish_version "$source_path"); then
+            # A release defect, not a user state: never guess, leave the copy alone.
+            echo "  ⚠ scripts/ds-publish.sh: в поставке нет строки «# ds-publish version: N» — существующая копия в $governance_repo оставлена без изменений." >&2
+            return 0
+        fi
+        if installed_version=$(ds_publish_version "$target_path"); then
+            if [ "$installed_version" -lt "$shipped_version" ]; then
+                replace_ds_publish_with_backup "$target_path" "$source_path" "$governance_repo" \
+                    "версия $installed_version старше поставляемой $shipped_version"
+                return
+            fi
+            if ! cmp -s "$source_path" "$target_path"; then
+                echo "  ○ scripts/ds-publish.sh: версия $installed_version не старше поставляемой $shipped_version, содержимое отличается — считаю это вашей правкой, не заменяю."
+            else
+                echo "  ✓ scripts/ds-publish.sh уже совпадает с поставкой (версия $installed_version)."
+            fi
+            return 0
+        fi
+        target_hash=$(hash_file "$target_path" 2>/dev/null) || target_hash=""
+        if [ -n "$target_hash" ]; then
+            case " $known_old_publishers " in
+                *" $target_hash "*)
+                    replace_ds_publish_with_backup "$target_path" "$source_path" "$governance_repo" \
+                        "прежняя копия шаблона (без номера версии)"
+                    return ;;
+            esac
+        fi
+        {
+            echo "  ⚠ ВНИМАНИЕ: $target_path — без строки «# ds-publish version: N» и не совпадает ни с одной копией, которую поставлял шаблон."
+            echo "    Считаю его вашим собственным публикатором и не заменяю: ночные роли продолжат работать через него."
+            echo "    Принять поставляемую версию вручную: cp \"$target_path\" \"$target_path.mine\" && cp \"$source_path\" \"$target_path\" && chmod +x \"$target_path\""
+        } >&2
+        return 0
+    fi
     if [ -e "$target_path" ] || [ -L "$target_path" ]; then
         echo "  ✓ scripts/ds-publish.sh уже есть в $governance_repo, не заменяю."
         return 0
@@ -2293,12 +3237,39 @@ run_post_apply_backfills_or_die() {
         echo "  ⚠ install-iwe-paths.sh завершился с ошибкой (exit $install_paths_status). Запустите вручную: bash $SCRIPT_DIR/setup/install-iwe-paths.sh --workspace $WORKSPACE_DIR --governance $EFFECTIVE_GOVERNANCE_REPO"
     fi
 
-    echo ""
-    echo "Day Open fault reader (upgrade backfill)..."
-    if ! backfill_day_open_fault_reader; then
-        echo "  ОШИБКА: governance Day Open reader не обновлён; обновление оставлено незавершённым." >&2
-        return 1
+    # Skills for DeepSeek Harness: they live in $WORKSPACE_DIR/.claude/skills and
+    # DSH scans .dsh/skills and .agents/skills only, so an upgrade re-asserts the
+    # home-level patch entry (idempotent; stays silent without DSH).
+    local dsh_skills_output
+    if dsh_skills_output=$(bash "$SCRIPT_DIR/setup/install-dsh-skills.sh" --workspace "$WORKSPACE_DIR" --quiet 2>&1); then
+        [ -n "$dsh_skills_output" ] && printf '%s\n' "$dsh_skills_output" | sed 's/^/  /'
+    else
+        printf '%s\n' "$dsh_skills_output" | sed 's/^/  /'
+        echo "  ⚠ навыки для DSH не подключены — запустите вручную: bash $SCRIPT_DIR/setup/install-dsh-skills.sh --workspace $WORKSPACE_DIR"
     fi
+
+    # Skills for Codex (WP-592 F7): re-sync the per-skill links in .agents/skills so
+    # a skill that gained or lost codex in runs_on (or was removed) is linked or
+    # unlinked; only our own links are touched. Never fails the update.
+    local skill_links_python skill_links_output
+    if ! skill_links_python=$("$SCRIPT_DIR/scripts/lib/find-python3.sh" 2>/dev/null); then
+        echo "  ⚠ навыки для Codex не обновлены: нет python3 с PyYAML."
+    elif skill_links_output=$("$skill_links_python" "$SCRIPT_DIR/scripts/skill_links.py" --workspace "$WORKSPACE_DIR" 2>&1); then
+        printf '%s\n' "$skill_links_output" | grep -E '^(unlink|CONFLICT|REFUSED|skill links)' | sed 's/^/  /'
+    else
+        printf '%s\n' "$skill_links_output" | sed 's/^/  /'
+        echo "  ⚠ навыки для Codex не обновлены — запустите вручную: $skill_links_python $SCRIPT_DIR/scripts/skill_links.py --workspace $WORKSPACE_DIR"
+    fi
+
+    # scripts/day-open-llm-fill.py is no longer backfilled here (WP-485 Phase 17,
+    # 2026-10-05): the Day Open pipeline runs it from $IWE_SCRIPTS (the template's
+    # own copy, confirmed on a live installation -- ~/.iwe-paths resolves
+    # IWE_SCRIPTS to "$IWE_TEMPLATE/scripts" whenever workspace/scripts has no
+    # regular non-wrapper session-guard.sh, per install-iwe-paths.sh #957
+    # recurrence rule), so a governance-repo copy is never executed. Delivering
+    # it there only risked silently replacing a pilot's own committed,
+    # more-advanced version with an older seed -- the mechanism behind the
+    # reported user incident.
 
     echo ""
     echo "Agent fault profile (safe update hardening)..."
@@ -2318,23 +3289,23 @@ run_post_apply_backfills_or_die() {
         return 1
     fi
 
+    # WP-485 Phase 17 (2026-10-05): content-based policy (same classifier as memory/*),
+    # never aborts the run -- a file it cannot safely replace is reported, not a
+    # reason to leave the rest of update.sh undelivered.
     echo ""
-    echo "Derived snapshot updater (upgrade backfill)..."
-    if ! backfill_derived_snapshot_updater; then
-        echo "  ОШИБКА: governance snapshot updater не обновлён; обновление оставлено незавершённым." >&2
-        return 1
-    fi
-
-    echo ""
-    echo "Executor catalog generator (upgrade backfill)..."
-    if ! backfill_executor_catalog_generator; then
-        echo "  ОШИБКА: generator executor catalog не обновлён; обновление оставлено незавершённым." >&2
-        return 1
-    fi
+    echo "Governance-скрипты (upgrade backfill)..."
+    apply_governance_script_policy "scripts/update-derived-snapshot.py" || true
+    apply_governance_script_policy "scripts/generate-executor-catalog.py" || true
+    report_governance_script_policy_summary
 
     echo ""
     echo "Публикатор коммитов ds-publish.sh (upgrade backfill)..."
     backfill_ds_publish || echo "  ⚠ scripts/ds-publish.sh не доставлен: ночные роли оставят коммиты локальными, пока его нет (issue #941)." >&2
+
+    echo ""
+    echo "Гейт публикации publish-gate.sh (upgrade backfill)..."
+    backfill_governance_seed_script "scripts/lib/publish-gate.sh" \
+        || echo "  ⚠ scripts/lib/publish-gate.sh не доставлен: Экстрактор останется на сыром git push без повтора при устаревшем origin/main (issue #1102)." >&2
 
     echo ""
     echo "Executor catalog (upgrade backfill)..."
@@ -2356,7 +3327,7 @@ run_post_apply_backfills_or_die() {
 # also fires in the TOTAL_CHANGES=0 recovery branches, so an install that is
 # otherwise up to date still gets its feeders. Re-running is safe: the feeders
 # script skips an unchanged, already-loaded launchd job instead of unload/load
-# (which would kill a run in flight at exactly 06:00/21:00).
+# (which would kill a run in flight at exactly 09:00/21:00).
 backfill_extractor_feeders() {
     local feeders="$SCRIPT_DIR/scripts/setup-extractor-feeders.sh"
     local governance_repo="${EFFECTIVE_GOVERNANCE_REPO:-}"
@@ -2371,6 +3342,25 @@ backfill_extractor_feeders() {
 
     if [ "${IWE_SKIP_EXTRACTOR_FEEDERS:-0}" = "1" ]; then
         echo "  ○ Экстрактор: пропущен (IWE_SKIP_EXTRACTOR_FEEDERS=1)."
+        return 0
+    fi
+    # setup.sh --core leaves automation out and records it; an update must not add it behind the
+    # user's back (WP-529 Ф270, RT5-2 of the rc.5 red team).
+    if [ "$(head -n 1 "$WORKSPACE_DIR/.iwe-install-mode" 2>/dev/null)" = "core" ]; then
+        echo "  ○ Экстрактор: установка в урезанном режиме (--core) — расписание не заводим."
+        echo "    Включить: bash $feeders"
+        return 0
+    fi
+    # An install made before the mode was recorded has no file, and a 0.41.11 --core install looks
+    # exactly like a full one. So without the file an update only refreshes a schedule that already
+    # exists and never adds one (WP-529 Ф270, RT8-1 of the rc.8 red team).
+    local schedule_file="$HOME/.config/systemd/user/extractor-git-diff-feed.timer"
+    if [ "$(uname -s)" = "Darwin" ]; then
+        schedule_file="$HOME/Library/LaunchAgents/com.extractor.git-diff-feed.plist"
+    fi
+    if [ ! -f "$WORKSPACE_DIR/.iwe-install-mode" ] && [ ! -f "$schedule_file" ]; then
+        echo "  ○ Экстрактор: расписания на этой установке нет, а режим установки не записан — расписание не заводим."
+        echo "    Включить: bash $feeders"
         return 0
     fi
     # issue #768: the feeders script schedules a real launchd job under the
@@ -2420,7 +3410,7 @@ backfill_extractor_feeders() {
 # exactly as it was.
 refresh_fpf_base_clone() {
     local fpf_dir="$WORKSPACE_DIR/FPF"
-    local before after upstream head_oid fetch_pid waited
+    local before after upstream head_oid fetch_status
     local fetch_limit="${IWE_FPF_FETCH_TIMEOUT:-90}"
 
     if [ "${IWE_SKIP_FPF_REFRESH:-0}" = "1" ]; then
@@ -2441,31 +3431,47 @@ refresh_fpf_base_clone() {
         return 0
     fi
 
-    # An unattended update must never wait for a password, an ssh prompt or a
-    # dead network. macOS has no timeout(1), so the limit is a portable
-    # background-and-poll watchdog. The low-speed limits bound a stalled
-    # transfer, the prompt/ssh settings bound the connect phase.
-    env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true \
+    # The Sync Gate timeout wrapper launches git under one process-tree
+    # supervisor and gives Windows a native PID. Git Bash's $! /proc winpid
+    # can refer to a Bash shim whose native children are no longer in its
+    # Windows ancestry; taskkill /T then reports success while fetch survives.
+    case "$fetch_limit" in
+        0|*[!0-9]*)
+            echo "  ⚠ FPF: некорректный лимит IWE_FPF_FETCH_TIMEOUT — обновление копии пропущено."
+            return 0
+            ;;
+    esac
+    if [ ! -r "$SCRIPT_DIR/scripts/lib/git-sync-status.sh" ]; then
+        echo "  ⚠ FPF: контроллер таймаута недоступен — обновление копии пропущено."
+        return 0
+    fi
+    # shellcheck source=scripts/lib/git-sync-status.sh
+    . "$SCRIPT_DIR/scripts/lib/git-sync-status.sh"
+    fetch_status=0
+    if GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true \
         GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' \
+        _git_sync_run_with_timeout "$fetch_limit" \
         git -C "$fpf_dir" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
-        fetch --quiet 2>/dev/null &
-    fetch_pid=$!
-    waited=0
-    while kill -0 "$fetch_pid" 2>/dev/null && [ "$waited" -lt "$fetch_limit" ]; do
-        sleep 1
-        waited=$((waited + 1))
-    done
-    if kill -0 "$fetch_pid" 2>/dev/null; then
-        pkill -P "$fetch_pid" 2>/dev/null || true
-        kill "$fetch_pid" 2>/dev/null || true
-        wait "$fetch_pid" 2>/dev/null || true
-        echo "  ⚠ FPF: сервер не ответил за ${fetch_limit} с — копия остаётся как была и может быть устаревшей."
-        return 0
+        fetch --quiet >/dev/null 2>&1; then
+        :
+    else
+        fetch_status=$?
     fi
-    if ! wait "$fetch_pid"; then
-        echo "  ⚠ FPF: не удалось получить обновления (нет сети или доступ отказан) — копия остаётся как была и может быть устаревшей."
-        return 0
-    fi
+    case "$fetch_status" in
+        0) ;;
+        124)
+            echo "  ⚠ FPF: сервер не ответил за ${fetch_limit} с — копия остаётся как была и может быть устаревшей."
+            return 0
+            ;;
+        125)
+            echo "  ⚠ FPF: остановка дерева git не подтверждена; проверьте дочерние процессы. Копия может быть устаревшей."
+            return 0
+            ;;
+        *)
+            echo "  ⚠ FPF: не удалось получить обновления (ошибка Git или контроллера таймаута) — копия остаётся как была и может быть устаревшей."
+            return 0
+            ;;
+    esac
 
     # Classify HEAD against the tracked upstream instead of trusting the exit
     # code of a merge: "already up to date" is also what a copy that is AHEAD
@@ -2503,12 +3509,36 @@ refresh_fpf_base_clone() {
     return 0
 }
 
+# workspace_copy_matches FPATH SRC DST — true when DST is exactly what the update would
+# write from SRC: the same bytes for rules and hooks, and for a skill spec SRC rendered
+# with DST's own install_constants and USER-SPACE block (issue #1689).
+workspace_copy_matches() {
+    local fpath="$1" src="$2" dst="$3" rendered rc
+    case "$fpath" in
+        .claude/skills/*/SKILL.md)
+            rendered=$(mktemp "${TMPDIR:-/tmp}/iwe-skill-render.XXXXXX") || return 1
+            rc=1
+            if render_workspace_skill "$src" "$dst" "$rendered" \
+                && [ "$(hash_file "$rendered")" = "$(hash_file "$dst")" ]; then
+                rc=0
+            fi
+            rm -f "$rendered"
+            return "$rc"
+            ;;
+    esac
+    [ "$(hash_file "$src")" = "$(hash_file "$dst")" ]
+}
+
+# Rules, hooks (WP-529 Phase 246) and skill files (issue #1689 for SKILL.md, #1776 for the
+# other files of a skill): a workspace copy equal to what the previous template wrote is safe
+# to replace silently; any other copy carries the user's own edit. Called before the template
+# clone moves, so SRC is the previous version.
 record_rule_workspace_state() {
     local fpath="$1" src dst
-    case "$fpath" in .claude/rules/*) ;; *) return 0 ;; esac
+    case "$fpath" in .claude/rules/*|.claude/hooks/*|.codex/*|.claude/skills/*) ;; *) return 0 ;; esac
     src="$SCRIPT_DIR/$fpath"
     dst="$WORKSPACE_DIR/$fpath"
-    if [ ! -f "$dst" ] || { [ -f "$src" ] && [ "$(hash_file "$src")" = "$(hash_file "$dst")" ]; }; then
+    if [ ! -f "$dst" ] || { [ -f "$src" ] && workspace_copy_matches "$fpath" "$src" "$dst"; }; then
         RULES_SAFE_TO_UPDATE="${RULES_SAFE_TO_UPDATE}${fpath}|"
     fi
 }
@@ -2517,23 +3547,54 @@ rule_was_safe_to_update() {
     case "$RULES_SAFE_TO_UPDATE" in *"|$1|"*) return 0 ;; *) return 1 ;; esac
 }
 
-backup_rule_before_overwrite() {
-    local fpath="$1" dst="$2" backup
-    case "$fpath" in .claude/rules/*) ;; *) return 0 ;; esac
+# backup_platform_file_before_overwrite FPATH DST — keep the workspace copy of a rule or a
+# skill file under .backups/<kind>-pre-update/<run>/ before the update replaces it; one run
+# directory per kind and update run. PLATFORM_BACKUP_FILE names the copy. Non-zero when
+# the copy could not be saved: the caller must then leave DST alone.
+backup_platform_file_before_overwrite() {
+    local fpath="$1" dst="$2" run_var kind prefix
+    PLATFORM_BACKUP_FILE=""
+    case "$fpath" in
+        .claude/rules/*) run_var=RULES_BACKUP_RUN kind=rules prefix=.claude/rules/ ;;
+        .claude/skills/*) run_var=SKILLS_BACKUP_RUN kind=skills prefix=.claude/skills/ ;;
+        *) return 0 ;;
+    esac
     [ -f "$dst" ] || return 0
-    if [ -z "$RULES_BACKUP_RUN" ]; then
-        RULES_BACKUP_RUN="$WORKSPACE_DIR/.backups/rules-pre-update/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    if [ -z "${!run_var:-}" ]; then
+        printf -v "$run_var" '%s' "$WORKSPACE_DIR/.backups/$kind-pre-update/$(date -u +%Y%m%dT%H%M%SZ)-$$"
     fi
-    backup="$RULES_BACKUP_RUN/${fpath#.claude/rules/}"
-    mkdir -p "$(dirname "$backup")"
-    cp "$dst" "$backup"
-    echo "  ↳ backup: $dst → $backup"
+    PLATFORM_BACKUP_FILE="${!run_var}/${fpath#"$prefix"}"
+    [ ! -L "$WORKSPACE_DIR/.backups" ] && mkdir -p "$(dirname "$PLATFORM_BACKUP_FILE")" \
+        && cp "$dst" "$PLATFORM_BACKUP_FILE" || return 1
+    echo "  ↳ backup: $dst → $PLATFORM_BACKUP_FILE"
+}
+
+# backup_edited_skill FPATH SRC DST — the update keeps only the USER-SPACE block of a skill
+# spec (issue #1689) and nothing of the user's edits in the other files of a skill (#1776).
+# A copy that matched the previous template, or already equals what SRC renders to, is
+# replaced silently; any other one is saved first and named in the log.
+# Non-zero when the copy could not be saved: the caller must then leave DST alone.
+backup_edited_skill() {
+    local fpath="$1" src="$2" dst="$3" what
+    [ -f "$dst" ] || return 0
+    rule_was_safe_to_update "$fpath" && return 0
+    workspace_copy_matches "$fpath" "$src" "$dst" && return 0
+    case "$fpath" in
+        */SKILL.md) what="рабочая копия отличается от шаблона не только блоком USER-SPACE" ;;
+        *) what="рабочая копия отличается от шаблона (файл скилла правили)" ;;
+    esac
+    if ! backup_platform_file_before_overwrite "$fpath" "$dst"; then
+        echo "  ⚠ $fpath — не заменён: $what, а сохранить её копию не удалось. Сверьте: diff \"$src\" \"$dst\""
+        return 1
+    fi
+    echo "  ⚠ $fpath — $what; заменена версией шаблона, прежняя версия: $PLATFORM_BACKUP_FILE"
+    SKILLS_REPLACED+=("$fpath")
 }
 
 # issue #847: memory/* stale-repair (see repair_pass() below) used to overwrite
 # a workspace-local memory file with the template's version whenever hashes
 # differed, with no backup — unlike .claude/rules/* above, which already has
-# this via backup_rule_before_overwrite(). apply_memory_policy() now replaces only
+# this via backup_platform_file_before_overwrite(). apply_memory_policy() now replaces only
 # a copy it proved untouched, and saves it here first under its own backup dir.
 # MEMORY_BACKUP_FILE names the saved copy; it is set before the attempt, so a
 # warning can name it too. Returns non-zero when the copy could not be saved
@@ -2551,28 +3612,192 @@ backup_memory_file_before_overwrite() {
     mkdir -p "$(dirname "$MEMORY_BACKUP_FILE")" && cp "$dst" "$MEMORY_BACKUP_FILE"
 }
 
+# WP-529 Phase 246: a user-edited protective hook is still replaced by the template
+# version (otherwise the install silently stays unprotected), but the edit is kept
+# here first. HOOK_BACKUP_FILE names the copy; non-zero when it could not be saved,
+# and the caller must then leave DST alone.
+backup_hook_before_overwrite() {
+    local fpath="$1" dst="$2"
+    HOOK_BACKUP_FILE=""
+    if [ -z "$HOOKS_BACKUP_RUN" ]; then
+        HOOKS_BACKUP_RUN="$WORKSPACE_DIR/.backups/hooks-pre-update/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    fi
+    case "$fpath" in
+        .codex/*) HOOK_BACKUP_FILE="$HOOKS_BACKUP_RUN/codex/${fpath#.codex/}" ;;
+        *) HOOK_BACKUP_FILE="$HOOKS_BACKUP_RUN/${fpath#.claude/hooks/}" ;;
+    esac
+    [ ! -L "$WORKSPACE_DIR/.backups" ] && mkdir -p "$(dirname "$HOOK_BACKUP_FILE")" && cp -p "$dst" "$HOOK_BACKUP_FILE"
+}
+
+# merge_codex_hooks SRC DST — WP-529, 0.43 early checks (finding A): the workspace
+# .codex/hooks.json holds the platform's Codex guards and the user's own Codex hooks, and a
+# whole-file replacement lost the latter on every update. .claude/scripts/codex-hooks-merge.py
+# brings the platform entries to SRC and keeps every other entry where it is (the platform
+# marker is described there); the reuse of the settings.json merge helpers is noted there too.
+# The workspace copy is saved under .backups/hooks-pre-update/ before the merge is written.
+# Returns 0 — the merge is in CODEX_HOOKS_MERGED, differs from DST, DST is saved, the kept
+# entries are named; 1 — the merge equals DST, nothing to write; 2 — no merge (no python3, or
+# DST is not JSON of the hooks.json shape): the caller replaces DST as a whole, as before;
+# 3 — the copy of DST could not be saved: DST must stay as it is.
+merge_codex_hooks() {
+    local src="$1" dst="$2" merger="$SCRIPT_DIR/.claude/scripts/codex-hooks-merge.py" report rc=0 kept removed
+    CODEX_HOOKS_MERGED="$TMPDIR_UPDATE/codex-hooks.merged.json"
+    if ! py_available || [ ! -f "$merger" ]; then
+        echo "  ⚠ .codex/hooks.json — ваши записи не слить с записями платформы: нет python3 или $merger; файл заменяется целиком"
+        return 2
+    fi
+    report=$("$PY_BIN" "$merger" "$src" "$dst" "$CODEX_HOOKS_MERGED" 2>"$TMPDIR_UPDATE/codex-hooks-merge.err") || rc=$?
+    if [ "$rc" -eq 2 ]; then
+        echo "  ⚠ .codex/hooks.json — ваш файл не читается как JSON подключения хуков ($(head -1 "$TMPDIR_UPDATE/codex-hooks-merge.err")); файл заменяется целиком"
+        return 2
+    elif [ "$rc" -ne 0 ]; then
+        echo "  ⚠ .codex/hooks.json — слить ваши записи с записями платформы не удалось ($(head -1 "$TMPDIR_UPDATE/codex-hooks-merge.err")); файл заменяется целиком"
+        return 2
+    fi
+    cmp -s "$CODEX_HOOKS_MERGED" "$dst" && return 1
+    if ! backup_hook_before_overwrite .codex/hooks.json "$dst"; then
+        echo "  ⚠ .codex/hooks.json — не обновлён: не удалось сохранить копию вашей версии. Сверьте: diff \"$src\" \"$dst\""
+        return 3
+    fi
+    kept=$(codex_hooks_merge_entries kept "$report")
+    removed=$(codex_hooks_merge_entries removed "$report")
+    if [ -n "$kept" ]; then
+        echo "  ✓ .codex/hooks.json — записи платформы обновлены, ваши записи сохранены ($kept); прежняя версия: $HOOK_BACKUP_FILE"
+    else
+        echo "  ✓ .codex/hooks.json — записи платформы обновлены, своих записей в файле нет; прежняя версия: $HOOK_BACKUP_FILE"
+    fi
+    if [ -n "$removed" ]; then
+        echo "  ⚠ .codex/hooks.json — убраны записи с проверками платформы, которых шаблон под этим событием и фильтром не подключает ($removed); они остались в копии: $HOOK_BACKUP_FILE"
+    fi
+}
+
+# codex_hooks_merge_entries KIND REPORT — "N: a; b" for the KIND lines of the merge report
+# (codex-hooks-merge.py prints "<kind><TAB><entry>"), empty when there are none.
+codex_hooks_merge_entries() {
+    printf '%s\n' "$2" | awk -F '\t' -v kind="$1" '
+        $1 == kind { list = list (n++ ? "; " : "") substr($0, length(kind) + 2) }
+        END { if (n) printf "%d: %s", n, list }'
+}
+
+report_replaced_hooks_summary() {
+    [ "${#HOOKS_REPLACED[@]}" -gt 0 ] || return 0
+    echo ""
+    echo "  ⚠ Защитные хуки с вашими правками заменены версией шаблона (${#HOOKS_REPLACED[@]}); ваши версии — в $HOOKS_BACKUP_RUN"
+    printf '    %s\n' "${HOOKS_REPLACED[@]}"
+    echo "    Свои изменения переносите в extensions/ — туда обновление не пишет."
+    # .codex/hooks.json is replaced as a whole only when it could not be merged (the reason is
+    # printed above it); a merged one keeps the user's entries (merge_codex_hooks).
+    case " ${HOOKS_REPLACED[*]} " in *" .codex/hooks.json "*)
+        echo "    .codex/hooks.json слить не удалось (причина — выше), он заменён целиком: свои записи верните из копии." ;;
+    esac
+}
+
+report_secret_scan_gap_summary() {
+    [ "${#SECRET_SCAN_GAPS[@]}" -gt 0 ] || return 0
+    echo ""
+    echo "  ⚠ Сохранения в ${SECRET_SCAN_GAPS[*]} НЕ проверяются на секреты: свой pre-commit не вызывает pre-commit-secret-scan.sh."
+    echo "    Свой pre-commit обновление не меняет; строка для вставки в его начало напечатана выше, в разделе «Platform hooks»."
+}
+
+report_replaced_skills_summary() {
+    [ "${#SKILLS_REPLACED[@]}" -gt 0 ] || return 0
+    echo ""
+    echo "  ⚠ Файлы скиллов с вашими правками заменены версией шаблона (${#SKILLS_REPLACED[@]}); прежние версии — в $SKILLS_BACKUP_RUN"
+    printf '    %s\n' "${SKILLS_REPLACED[@]}"
+    echo "    Обновление сохраняет только блок <!-- USER-SPACE --> в SKILL.md; свои правки держите в нём или в extensions/."
+}
+
 copy_platform_file_preserving_user_space() {
-    local src="$1" dst="$2" fpath="$3" user_section=""
+    local src="$1" dst="$2" fpath="$3" user_section="" merge_rc
     if [ -f "$dst" ]; then
         case "$fpath" in
             .claude/rules/*)
                 user_section=$(sed -n '/^<!-- USER-SPACE -->/,/^<!-- \/USER-SPACE -->/p' "$dst" 2>/dev/null || true)
                 if [ "$(hash_file "$src")" != "$(hash_file "$dst")" ] && ! rule_was_safe_to_update "$fpath"; then
-                    backup_rule_before_overwrite "$fpath" "$dst"
+                    backup_platform_file_before_overwrite "$fpath" "$dst"
                     echo "  ⚠ $fpath — рабочая копия отличается от прежнего шаблона; пользовательская правка сохранена."
                     echo "    Сверьте: diff \"$src\" \"$dst\""
                     return 1
                 fi
                 ;;
+            # The project config of Codex is the user's too (model, MCP servers, sandbox); the template
+            # one only names the agent. A copy other than the previous template's is never replaced:
+            # the file stays as it is, and a missing agent label is named.
+            .codex/config.toml)
+                if [ "$(hash_file "$src")" != "$(hash_file "$dst")" ] && ! rule_was_safe_to_update "$fpath"; then
+                    if ! grep -qE '^[^#]*IWE_AGENT[[:space:]]*=[[:space:]]*"codex"' "$dst"; then
+                        echo "  ⚠ $fpath — ваш файл настроек Codex оставлен как есть, но в нём нет имени агента для скриптов IWE."
+                        echo "    Добавьте в него раздел из шаблона, если такого раздела ещё нет: diff \"$src\" \"$dst\""
+                    fi
+                    return 1
+                fi
+                ;;
+            # .codex/ (WP-592 F6) wires the same guards for Codex: an edited copy is kept aside like a hook.
+            # .codex/hooks.json also holds the user's own Codex hooks (WP-529, 0.43 finding A): it is merged, and
+            # replaced as a whole only when the merge cannot read it (merge_codex_hooks).
+            .claude/hooks/*|.codex/*)
+                if [ "$(hash_file "$src")" != "$(hash_file "$dst")" ] && ! rule_was_safe_to_update "$fpath"; then
+                    merge_rc=2
+                    if [ "$fpath" = .codex/hooks.json ]; then
+                        if merge_codex_hooks "$src" "$dst"; then merge_rc=0; else merge_rc=$?; fi
+                    fi
+                    case "$merge_rc" in
+                        0) src="$CODEX_HOOKS_MERGED" ;;  # the merge is written below, its copy is kept
+                        1|3) return 1 ;;  # nothing to change, or the copy could not be saved
+                        *)
+                            if ! backup_hook_before_overwrite "$fpath" "$dst"; then
+                                echo "  ⚠ $fpath — ваша версия хука не заменена: не удалось сохранить её копию. Сверьте: diff \"$src\" \"$dst\""
+                                return 1
+                            fi
+                            echo "  ⚠ $fpath — ваша версия хука заменена версией шаблона; копия: $HOOK_BACKUP_FILE"
+                            HOOKS_REPLACED+=("$fpath")
+                            ;;
+                    esac
+                fi
+                ;;
+            .claude/skills/*/SKILL.md)
+                # #1010 F3: the regular update path keeps the USER-SPACE block of a skill spec
+                # (Step 5, SKILL.md branch); the repair/stale-repair path did not and dropped it.
+                user_section=$(sed -n '/^<!-- USER-SPACE -->/,/^<!-- \/USER-SPACE -->/p' "$dst" 2>/dev/null || true)
+                backup_edited_skill "$fpath" "$src" "$dst" || return 1
+                ;;
+            # #1776: the other files of a skill (templates, references) have no USER-SPACE block;
+            # an edited copy is saved before the template version replaces it.
+            .claude/skills/*)
+                backup_edited_skill "$fpath" "$src" "$dst" || return 1
+                ;;
         esac
-        backup_rule_before_overwrite "$fpath" "$dst"
+        case "$fpath" in .claude/rules/*) backup_platform_file_before_overwrite "$fpath" "$dst" ;; esac
     fi
+    case "$fpath" in
+        .claude/hooks/*|.codex/*)
+            if [ -L "$dst" ]; then
+                replace_protective_link "$src" "$dst" "$fpath"
+                return
+            fi
+            ;;
+    esac
     cp "$src" "$dst"
-    if [ -n "$user_section" ]; then
-        perl -i -0pe 's/^<!-- USER-SPACE -->.*?^<!-- \/USER-SPACE -->//ms' "$dst"
-        perl -i -0pe 's/\n+$/\n/' "$dst"
-        printf '\n%s\n' "$user_section" >> "$dst"
+    [ -z "$user_section" ] || reinject_user_section "$dst" "$user_section"
+}
+
+# replace_protective_link SRC DST FPATH — 0.43 code audit, finding install-4: a protective file of the
+# workspace (a hook, the Codex wiring) that is a symbolic link was written through it, so the platform
+# guards landed in the file the link pointed to (a personal one, outside the workspace). The link itself
+# is replaced by a regular file with SRC's content; the file it pointed to stays as it was. The new
+# file is written next to DST first (with SRC's mode: mktemp makes 0600), so a failed copy leaves the
+# link in place.
+replace_protective_link() {
+    local src="$1" dst="$2" fpath="$3" target tmp
+    target=$(readlink "$dst")
+    tmp=$(mktemp "$dst.update-XXXXXX") || return 1
+    if cp -p "$src" "$tmp" && rm -f "$dst" && mv -f "$tmp" "$dst"; then
+        echo "  ⚠ $fpath был ссылкой на $target: на месте ссылки теперь обычный файл шаблона, файл по ссылке не изменён."
+        return 0
     fi
+    rm -f "$tmp"
+    echo "  ⚠ $fpath — ссылка на $target не заменена файлом шаблона; уберите ссылку и повторите обновление."
+    return 1
 }
 
 # iwe_claude_project_slug PATH — the directory name Claude Code uses under
@@ -2600,6 +3825,22 @@ iwe_claude_project_slug() {
     printf '%s' "$path" | sed 's/[^A-Za-z0-9]/-/g'
 }
 
+# memory_paths_equal A B — true when two directory paths name the same place.
+# issue #1099 (item 2): on Windows (Git Bash) the file system ignores case, and a
+# path built from `cygpath -w` may write the drive letter in the other case
+# ("C:" vs "c:"), so a plain string comparison stopped the updater at start for
+# one and the same directory. Elsewhere the comparison stays exact.
+memory_paths_equal() {
+    [ "$1" = "$2" ] && return 0
+    case "${OSTYPE:-}" in
+        msys*|cygwin*)
+            [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = \
+              "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ] && return 0
+            ;;
+    esac
+    return 1
+}
+
 resolve_workspace_memory_dir() {
     local workspace="$1" physical="" computed slug legacy_slug legacy_dir
     slug=$(iwe_claude_project_slug "$workspace")
@@ -2609,7 +3850,7 @@ resolve_workspace_memory_dir() {
     fi
     if [ -n "$physical" ] && [ -d "$computed" ]; then
         computed=$(cd -P "$computed" 2>/dev/null && pwd -P) || return 1
-        if [ "$physical" != "$computed" ]; then
+        if ! memory_paths_equal "$physical" "$computed"; then
             # issue #869: installs made before the single slug rule pointed workspace/memory at
             # a directory named by an older rule ("tr /", "tr /_.", "tr /_ "). For a path with a
             # space or other punctuation that is not the directory Claude Code uses. The physical
@@ -2648,23 +3889,24 @@ print_extra_write_targets() {
     fi
     echo "Кроме перечисленного, обычный запуск (без --check) также пишет — это зоны возможной перезаписи, пофайлового прогноза для них превью не строит (issue #350):"
     echo "  • $WORKSPACE_DIR/.claude/ — рабочие копии скиллов, хуков, правил"
+    echo "  • $WORKSPACE_DIR/.codex/ — подключение защитных проверок для Codex"
     echo "  • $CLAUDE_MEMORY_DIR — рабочие копии memory-файлов"
     echo "  • $WORKSPACE_DIR/.iwe-runtime/ — пересобирается целиком из шаблона"
     echo "  • $WORKSPACE_DIR/.exocortex.env, $SCRIPT_DIR/.claude.md.base, $SCRIPT_DIR/update-manifest.json"
     echo "  • $WORKSPACE_DIR/.claude.md.base и $WORKSPACE_DIR/.claude.md.delivered — база слияния CLAUDE.md и запись хешей доставленной копии"
     echo "  • $WORKSPACE_DIR/.memory-deployed.tsv — запись версий памяти, которые установлены и не менялись (по ней update.sh отличает нетронутую копию от изменённой)"
     echo "  • $WORKSPACE_DIR/.iwe-paths и $HOME/.zshenv — пересоздаваемое окружение путей"
-    echo "  • local core.hooksPath в git-репозиториях с .githooks под $WORKSPACE_DIR"
+    echo "  • local core.hooksPath в git-репозиториях с .githooks под $WORKSPACE_DIR, где он не задан (свой путь пользователя не меняется, #1688)"
     echo "  • $governance_dir/scripts/install-hooks.sh — установщик platform hooks"
     echo "  • $governance_dir/.githooks/pre-commit и pre-push — platform hooks"
-    echo "  • $governance_dir/scripts/day-open-llm-fill.py — platform reader профиля ошибок для Day Open"
     echo "  • $governance_dir/scripts/update-derived-snapshot.py — обновлятор derived snapshot"
     echo "  • $governance_dir/scripts/generate-executor-catalog.py — генератор каталога исполнителей"
     echo "  • $governance_dir/scripts/executor-catalog.yaml — каталог исполнителей"
     echo "  • $governance_dir/scripts/ds-publish.sh — публикатор коммитов ночных ролей (кладётся только если файла нет, существующий не трогается)"
     echo "  • $governance_dir/exocortex/agent-fault-profile/ — только миграция/права существующей приватной БД; отсутствующий профиль не создаётся"
+    echo "    scripts/day-open-llm-fill.py больше не доставляется сюда (WP-485 Ф17) — Day Open исполняет копию шаблона через \$IWE_SCRIPTS."
     echo "    Symlink-пути блокируют backfill. Отличающиеся installer/hooks сохраняются в .git/hook-backups/ и заменяются."
-    echo "    Локально изменённые Day Open reader/snapshot updater/executor-catalog generator блокируют обновление; executor-catalog.yaml — генерируемый файл и заменяется при смысловом расхождении."
+    echo "    Snapshot updater/executor-catalog generator: решение по содержимому (как memory/*), не по git-статусу — локальная правка не блокирует остальное обновление, только эти файлы; executor-catalog.yaml — генерируемый файл и заменяется при смысловом расхождении."
     echo "  Расхождение рабочей копии с шаблоном чинится независимо от списков выше."
     echo ""
 }
@@ -2727,6 +3969,68 @@ run_sync_canary() {
     echo "  ✗ Canary (реестр РП) FAILED — реестр WP-Registry нечитаем или статус не резолвится:" >&2
     echo "$canary_output" | sed 's/^/    /' >&2
     return "$EXIT_CANARY_FAILED"
+}
+
+# WP-529 F244: --check ends with one verdict line. An update is allowed only on
+# exit 0 together with the exact line "ВЕРДИКТ: можно ставить"; caveats are
+# printed on separate lines so consumers never parse suffixes.
+print_check_verdict() {
+    echo ""
+    echo "ВЕРДИКТ: $1"
+}
+
+# Runs the same read-only predicates the apply gates use (env, .backups) and
+# stops --check with EXIT_RUNTIME when the real run would refuse. Both
+# predicates are independent, so every reason found is reported. The .backups
+# check runs even when nothing is to update (the real run then skips that
+# gate): a broken backup root fails the next update anyway, so this errs safe.
+check_install_preflight() {
+    local reason reasons=()
+    reason=$(env_preflight_reason) || reasons+=("$reason")
+    reason=$(backup_root_preflight_reason) || reasons+=("$reason")
+    [ "${#reasons[@]}" -eq 0 ] && return 0
+    echo "🔴 Установка не готова к обновлению:"
+    for reason in "${reasons[@]}"; do
+        echo "  - $reason"
+    done
+    print_check_verdict "нельзя ставить"
+    echo "Причина: настоящий запуск update.sh остановится на этих проверках до изменения файлов."
+    echo "Дальнейшие проверки (сеть, состав обновления) не выполнялись."
+    exit "$EXIT_RUNTIME"
+}
+
+# The verdict of a --check that finished without an operational error, shared
+# by the "up to date" and the "updates available" branches so both run the
+# registry canary before any positive line. Mirrors exit_clean(): tainted means
+# file content was never compared, so the update cannot be confirmed.
+check_verdict_exit_clean() {
+    if ! run_sync_canary; then
+        print_check_verdict "нельзя ставить"
+        echo "Причина: проверка синхронизации реестра РП (canary) не прошла (подробности выше)."
+        exit "$EXIT_CANARY_FAILED"
+    fi
+    if $INTEGRITY_TAINTED; then
+        print_check_verdict "нельзя подтвердить"
+        echo "Причина: Python недоступен, содержимое файлов не сверялось по контрольной сумме."
+    elif $AUTO_YES && { [ "${ROLLBACK_DETECTED:-false}" = true ] || [ "${ROLLBACK_UNCERTAIN:-false}" = true ]; }; then
+        # Step 4 refuses exactly this combination with EXIT_USAGE.
+        print_check_verdict "нельзя ставить"
+        echo "Причина: обнаружен откат или история релиза не проверена, а --yes запрещает ручное подтверждение."
+        exit "$EXIT_USAGE"
+    else
+        print_check_verdict "можно ставить"
+        if [ -f "$UPDATE_INCOMPLETE_MARKER" ]; then
+            echo "Оговорка: найден маркер незавершённого обновления; успешный повторный запуск снимет маркер."
+        fi
+        if [ "${ROLLBACK_DETECTED:-false}" = true ] || [ "${ROLLBACK_UNCERTAIN:-false}" = true ]; then
+            echo "Оговорка: вердикт относится к ручному запуску; запуск с --yes будет остановлен (откат или непроверенная история релиза)."
+        fi
+        if [ "${CHECK_UPDATER_OUTDATED:-false}" = true ]; then
+            echo "Оговорка: вердикт вынесен текущей версией update.sh; настоящий запуск сначала обновит update.sh и проверит установку новой версией."
+        fi
+    fi
+    echo "Граница проверки: конфликты слияния CLAUDE.md не прогнозируются, существующие маркеры конфликтов в нём не проверяются."
+    exit_clean
 }
 
 # exit_clean — the shared exit for every "this run completed with no
@@ -2888,8 +4192,158 @@ github_api_get() {
     return "$result"
 }
 
+# An anonymous GitHub API call that ends in an HTTP error may be the rate limit (60 requests per
+# hour for one address); curl then says only "error: 403". The /rate_limit endpoint is not
+# counted itself, so ask it, and if the limit is used up name the reason and the way out.
+# Silent when a token or an authenticated gh is in use, when the probe fails or the limit is not used up.
+github_rate_limit_hint() {
+    local flat remaining reset_epoch reset_time=""
+    [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || return 0
+    if command -v gh >/dev/null 2>&1 && \
+       GH_DEBUG='' DEBUG='' GH_PROMPT_DISABLED=1 gh auth status --hostname github.com >/dev/null 2>&1; then
+        return 0
+    fi
+    # shellcheck disable=SC2086
+    flat=$(curl ${CURL_BASE_OPTS:-} ${_CURL_SSL_OPT:-} -sSfL "https://api.github.com/rate_limit" 2>/dev/null | tr -d ' \n\r') || return 0
+    remaining=$(printf '%s' "$flat" | sed -n 's/.*"rate":{[^}]*"remaining":\([0-9][0-9]*\).*/\1/p')
+    [ "$remaining" = "0" ] || return 0
+    reset_epoch=$(printf '%s' "$flat" | sed -n 's/.*"rate":{[^}]*"reset":\([0-9][0-9]*\).*/\1/p')
+    if [ -n "$reset_epoch" ]; then
+        reset_time=$(date -d "@$reset_epoch" '+%H:%M' 2>/dev/null || date -r "$reset_epoch" '+%H:%M' 2>/dev/null || true)
+    fi
+    echo "  Причина: исчерпан лимит анонимных запросов к GitHub (60 в час с одного адреса)${reset_time:+; сбросится около $reset_time по времени этого компьютера}." >&2
+    echo "  Что делать: подождать и повторить либо задать токен GitHub (достаточно обычного, без особых прав): GH_TOKEN=<токен> bash update.sh — с токеном лимит 5000 в час." >&2
+}
+
 resolve_delivery_ref() {
     local resolved_ref release_tag release_json commit_json api_status
+    local rc_tag refs_json latest_tag
+    if [ "$UPDATE_CHANNEL" = "rc" ]; then
+        # WP-529 Phase 239: release-candidate channel. release-candidate.yml (Phase 251)
+        # puts an immutable tag vX.Y.Z-rc.N on the release branch (bump commit or its later tip). A tag without a
+        # GitHub Release is invisible to /releases — resolve via the git refs API,
+        # pick the maximum by (X,Y,Z,N). Fail-closed like #501: no candidate,
+        # API failure or an unpinned SHA — refuse, never silently fall back to
+        # main/release.
+        if ! py_available; then
+            echo "ОШИБКА: канал rc требует python3 — без него нельзя выбрать свежий кандидат среди rc-тегов." >&2
+            echo "  Повторите на машине с python3 или выберите другой канал (release/main)." >&2
+            exit "$EXIT_NETWORK"
+        fi
+        # The API returns at most 100 refs per page; the template passed 48 tags at 0.42, so read
+        # page by page until a short page (WP-529 Ф270, RT5-5 of the rc.5 red team). A page that
+        # fails, or 20 full pages, is fail-closed: a partial list could hide the newest candidate.
+        refs_json=""
+        local page=1 page_json page_count
+        while :; do
+            if page_json=$(github_api_get "$API_BASE/git/matching-refs/tags/v?per_page=100&page=$page"); then
+                api_status=0
+            else
+                api_status=$?
+            fi
+            if [ "$api_status" -ne 0 ]; then
+                echo "ОШИБКА: не удалось получить список rc-тегов (API недоступен, страница $page)." >&2
+                github_rate_limit_hint
+                echo "  Канал rc fail-closed: без списка кандидатов обновление не выполняется." >&2
+                exit "$EXIT_NETWORK"
+            fi
+            # One compact line per page: the API pretty-prints, the parser below reads line by line.
+            page_json=$(printf '%s\n' "$page_json" | "$PY_BIN" -c 'import json, sys; print(json.dumps(json.load(sys.stdin)))' 2>/dev/null) || page_json=""
+            page_count=$(printf '%s\n' "$page_json" | "$PY_BIN" -c 'import json, sys; print(len(json.load(sys.stdin)))' 2>/dev/null) || page_count=""
+            if [ -z "$page_count" ]; then
+                echo "ОШИБКА: список rc-тегов не распознан (страница $page)." >&2
+                exit "$EXIT_NETWORK"
+            fi
+            refs_json="$refs_json$page_json"$'\n'
+            [ "$page_count" -lt 100 ] && break
+            page=$((page + 1))
+            if [ "$page" -gt 20 ]; then
+                echo "ОШИБКА: rc-тегов больше 2000 — список не дочитан, канал rc fail-closed." >&2
+                exit "$EXIT_NETWORK"
+            fi
+        done
+        rc_tag=$(printf '%s' "$refs_json" | "$PY_BIN" -c '
+import json, re, sys
+best = None
+items = []
+try:
+    for line in sys.stdin.read().splitlines():
+        if line.strip():
+            items.extend(json.loads(line))
+except ValueError:
+    raise SystemExit(1)
+for item in items:
+    m = re.fullmatch(r"refs/tags/v(\d+)\.(\d+)\.(\d+)-rc\.(\d+)", item.get("ref", ""))
+    if m:
+        key = tuple(int(g) for g in m.groups())
+        if best is None or key > best[0]:
+            best = (key, item["ref"][len("refs/tags/"):])
+if best is None:
+    raise SystemExit(1)
+print(best[1])') || rc_tag=""
+        if [ -z "$rc_tag" ]; then
+            echo "ОШИБКА: кандидатов в выпуск (теги v*-rc.N) нет." >&2
+            echo "  Канал rc работает только от опубликованного кандидата (fail-closed)." >&2
+            echo "  Дождитесь кандидата (Release Candidate) или выберите другой канал (release/main)." >&2
+            exit "$EXIT_NETWORK"
+        fi
+        commit_json=""
+        if commit_json=$(github_api_get "$API_BASE/commits/$rc_tag"); then
+            api_status=0
+        else
+            api_status=$?
+        fi
+        if [ "$api_status" -eq "$GITHUB_API_AUTH_FAILURE" ] || \
+           [ "$api_status" -eq "$GITHUB_API_INVALID_TOKEN" ] || \
+           [ "$api_status" -eq "$GITHUB_API_UNSAFE_CURL_OPTIONS" ]; then
+            echo "ОШИБКА: authenticated rc commit lookup failed; refusing fallback to tag." >&2
+            exit "$EXIT_NETWORK"
+        fi
+        if [ -n "$commit_json" ] && \
+           resolved_ref=$(printf '%s\n' "$commit_json" | "$PY_BIN" -c '
+import json, re, sys
+sha = json.load(sys.stdin).get("sha", "")
+if not re.fullmatch(r"[0-9a-f]{40}", sha):
+    raise SystemExit(1)
+print(sha)'); then
+            RAW_BASE="https://raw.githubusercontent.com/$REPO/$resolved_ref"
+            echo "  Канал поставки: кандидат $rc_tag (снимок ${resolved_ref:0:12})"
+            RELEASE_SHA="$resolved_ref"
+        else
+            # Unlike the release channel (a tag is a valid pin), rc is fail-closed
+            # here too: an unpinned SHA = an unverifiable snapshot (cold review).
+            echo "ОШИБКА: не удалось закрепить кандидат $rc_tag по SHA коммита." >&2
+            github_rate_limit_hint
+            echo "  Канал rc fail-closed: обновление по подвижному имени тега не выполняется." >&2
+            exit "$EXIT_NETWORK"
+        fi
+        # Stale candidate: a release of the same or newer version has already shipped —
+        # the tester must see this, not silently install an old snapshot.
+        latest_tag=""
+        if release_json=$(github_api_get "$API_BASE/releases/latest"); then
+            latest_tag=$(printf '%s\n' "$release_json" | \
+                sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+        fi
+        if [ -z "$latest_tag" ]; then
+            echo "  ⚠ Актуальность кандидата проверить не удалось (releases/latest недоступен или не распознан)." >&2
+        fi
+        if [ -n "$latest_tag" ]; then
+            local _cmp
+            _cmp=$(printf '%s\n%s\n' "$latest_tag" "$rc_tag" | "$PY_BIN" -c '
+import re, sys
+def ver(tag):
+    m = re.match(r"v(\d+)\.(\d+)\.(\d+)", tag)
+    return tuple(int(g) for g in m.groups()) if m else None
+lines = [l.strip() for l in sys.stdin if l.strip()]
+rel, rc = (ver(t) for t in lines[:2])
+print("stale" if rel and rc and rel >= rc else "fresh")')
+            if [ "$_cmp" = "stale" ]; then
+                echo "  ⚠ ВНИМАНИЕ: кандидат $rc_tag устарел — релиз $latest_tag уже опубликован." >&2
+                echo "    Переключитесь на release-канал: IWE_UPDATE_CHANNEL=release bash update.sh" >&2
+            fi
+        fi
+        return 0
+    fi
     if [ "$UPDATE_CHANNEL" = "release" ]; then
         # sed, not python: the tag must be resolvable even on installs where
         # py_available fails — a release tag is already an immutable-enough
@@ -2939,11 +4393,12 @@ print(sha)'); then
             fi
             return 0
         fi
-        # #501 (fail-closed, матрица внешнего пользователя по v0.38.7): молчаливый
-        # откат на подвижную ветку превращал сбой резолва релиза в тихую доставку
-        # непроверенного main — ровно то, от чего release-канал защищает. Явный
-        # main-канал остаётся единственной дорогой к подвижной ветке.
+        # #501 (fail-closed, external-user matrix for v0.38.7): a silent
+        # fallback to a moving branch turned a release resolve failure into a quiet delivery
+        # of unverified main — exactly what the release channel protects against. The explicit
+        # main channel remains the only road to a moving branch.
         echo "ОШИБКА: не удалось определить последний релиз (нет релизов или API недоступен)." >&2
+        github_rate_limit_hint
         echo "  Release-канал работает только от опубликованного релиза (fail-closed, #501)." >&2
         echo "  Повторите позже, либо осознанно выберите подвижную ветку:" >&2
         echo "    IWE_UPDATE_CHANNEL=main bash update.sh" >&2
@@ -2985,8 +4440,8 @@ TMPDIR_UPDATE=$(mktemp -d 2>/dev/null || { mkdir -p "/tmp/exocortex-update-$$"; 
 # issues #965/#967: Step 2 records here the version of each changed memory file that this run
 # is about to replace (record_memory_old_hash); Step 6 reads it (apply_memory_policy, proof 1).
 MEMORY_OLD_HASHES="$TMPDIR_UPDATE/memory-old-hashes.tsv"
-cleanup_update() {
-    local status=$?
+cleanup_update() {  # $1 = the exit status, captured by the trap action before it clears ERR
+    local status="${1:-$?}"
     rm -rf "$TMPDIR_UPDATE"
     if [ "$UPDATE_TRANSACTION_STARTED" = true ] && [ "$status" -ne 0 ] && [ -f "$UPDATE_INCOMPLETE_MARKER" ]; then
         echo "⚠ Обновление завершилось не полностью; маркер сохранён: $UPDATE_INCOMPLETE_MARKER" >&2
@@ -2995,7 +4450,11 @@ cleanup_update() {
     fi
     return "$status"
 }
-trap cleanup_update EXIT
+# The ERR trap is cleared in the trap action itself: cleanup_update returns the exit status, and a
+# non-zero action fired ERR, printing "прервался на строке …: exit …" after every deliberate
+# refusal (RT8-3 of the 0.42 rc.8 red team). Clearing it inside the function does not help, and
+# the status is taken before `trap - ERR`, which would otherwise reset $? to 0.
+trap 'update_exit_status=$?; trap - ERR; cleanup_update "$update_exit_status"' EXIT
 
 echo "=========================================="
 echo "  Exocortex Update v$VERSION"
@@ -3007,6 +4466,64 @@ if [ -f "$UPDATE_INCOMPLETE_MARKER" ]; then
     echo "  Предыдущий запуск мог применить только часть файлов; успешный повторный запуск снимет маркер."
     echo ""
 fi
+
+# Step 0 can replace this running updater and exec an older release before any
+# later preflight runs. Missing configuration must stop every applying run here,
+# before even the self-update; --check remains read-only and reports the same
+# conditions through the shared predicates (WP-529 F244). --fast checks the
+# version only and gives no readiness verdict.
+if ! $CHECK_ONLY; then
+    require_env_before_update
+elif ! $FAST_CHECK; then
+    check_install_preflight
+fi
+
+# step0_integrity_check FILE — 0 when the downloaded update.sh FILE may replace the running one.
+# No manifest, no network, no version parsing (#1004): the file says about itself whether it must
+# end with the marker. An update.sh of this generation carries UPDATE_SH_INTEGRITY_TAG on its own
+# line in the first 40 lines; such a file must END with UPDATE_SH_END_MARKER (last non-empty
+# line), so a copy that kept its header but lost its tail, or has the marker in the middle, is
+# refused. A file without the tag belongs to an older release (rollback, pin): the checks done
+# before this function (non-empty, "#!", bash -n) plus a minimum length of UPDATE_SH_MIN_LINES. Sets STEP0_REJECT_REASON.
+UPDATE_SH_INTEGRITY_TAG="# update-sh-integrity: end-marker-required"
+UPDATE_SH_END_MARKER="# --- end of update.sh ---"
+UPDATE_SH_MIN_LINES=100
+step0_integrity_check() {
+    local file="$1" last_line
+    STEP0_REJECT_REASON=""
+    # Trailing blanks and CR (a CRLF copy) do not change what a line says.
+    if ! head -n 40 "$file" | sed 's/[[:space:]]*$//' | grep -qxF "$UPDATE_SH_INTEGRITY_TAG"; then
+        # An older release has no tag; a real one is thousands of lines, so a few comment lines
+        # after a shebang are a truncated answer, not an old updater.
+        if [ "$(wc -l < "$file" | tr -d ' ')" -lt "$UPDATE_SH_MIN_LINES" ]; then
+            STEP0_REJECT_REASON="ответ неполон (слишком короткий файл)"
+            return 1
+        fi
+        return 0
+    fi
+    last_line=$(awk '{ sub(/[[:space:]]+$/, "") } NF { l = $0 } END { print l }' "$file")
+    if [ "$last_line" != "$UPDATE_SH_END_MARKER" ]; then
+        STEP0_REJECT_REASON="ответ неполон (последняя строка не конечный маркер)"
+        return 1
+    fi
+    return 0
+}
+
+# step0_release_is_older — 0 when the release this run delivers is strictly older than the
+# installed copy (WP-529 Ф270, RT-1 of the v0.42.0-rc.1 red team): replacing the updater
+# here would exec the older update.sh, which predates the rollback guard of Step 1, and the
+# files were rolled back without ROLLBACK. 1 when newer, equal or not known (no installed
+# manifest, no answer, unreadable versions): the self-update then runs as before.
+step0_release_is_older() {
+    local remote="$TMPDIR_UPDATE/step0-manifest.json" installed upstream order
+    [ -f "$SCRIPT_DIR/update-manifest.json" ] || return 1
+    # shellcheck disable=SC2086  # CURL_BASE_OPTS/_CURL_SSL_OPT intentionally unquoted (multi-token flags)
+    curl $CURL_BASE_OPTS $_CURL_SSL_OPT -sSfL "$RAW_BASE/update-manifest.json" -o "$remote" 2>/dev/null || return 1
+    installed=$(manifest_version "$SCRIPT_DIR/update-manifest.json")
+    upstream=$(manifest_version "$remote")
+    order=$(version_compare "$upstream" "$installed") || return 1
+    [ "$order" = "-1" ]
+}
 
 # === Step 0: Self-update (bootstrap) ===
 # issue #505 root, part 1: the channel must be resolved BEFORE self-update.
@@ -3043,14 +4560,37 @@ elif ! bash -n "$REMOTE_UPDATE" 2>/dev/null; then
     # that needs no reference hash, which Step 0 does not have yet (the manifest comes later),
     # and it runs with the same `bash` that the replacement is re-executed with.
     echo "  ⚠ не удалось проверить update.sh: ответ не похож на рабочий скрипт"
+elif ! step0_integrity_check "$REMOTE_UPDATE"; then
+    # Issue #1004: a syntactically whole stub (a shebang and comments) passes `bash -n` and
+    # used to replace the updater, which then "succeeded" doing nothing. An update.sh that carries
+    # UPDATE_SH_INTEGRITY_TAG must END with the marker; one without the tag is an older release
+    # (rollback, pin) and keeps the checks above.
+    echo "  ⚠ не удалось проверить update.sh: $STEP0_REJECT_REASON"
 else
     LOCAL_HASH=$(hash_file "$SCRIPT_DIR/update.sh")
     REMOTE_HASH=$(hash_file "$REMOTE_UPDATE")
     if [ "$LOCAL_HASH" = "$REMOTE_HASH" ]; then
         echo "  update.sh актуален."
+    elif $CHECK_ONLY && step0_release_is_older; then
+        # The real run keeps this updater (see below), so the verdict is not "made by an older updater".
+        echo "  ⚠ update.sh выпуска старше установленного — настоящий запуск его не заменит до решения об откате."
     elif $CHECK_ONLY; then
         # In --check mode: report available update without touching the file
         echo "  ⚠ Новая версия update.sh доступна. Запустите без --check для обновления."
+        CHECK_UPDATER_OUTDATED=true
+    elif step0_release_is_older; then
+        # The older updater must not replace this one before Step 1 asks for ROLLBACK; a confirmed
+        # rollback installs it at the end of this run (replace_updater_after_rollback).
+        echo "  ⚠ update.sh выпуска старше установленного — не заменяю его: сначала решение об откате."
+        STEP0_OLDER_UPDATER="$REMOTE_UPDATE"
+    elif [ -n "${IWE_UPDATE_STEP0_REEXECED:-}" ]; then
+        # This process is already the re-executed new updater, and the server serves yet another
+        # update.sh: the channel answers inconsistently (a tag moving right now, a flapping API).
+        # Replacing again looped forever — 401 re-execs in 240 s on the rc.5 red team (WP-529 Ф270,
+        # RT5-1). Stop before touching anything; a later run sees a settled channel.
+        echo "ОШИБКА: update.sh на сервере снова изменился сразу после перезапуска — версия меняется прямо сейчас." >&2
+        echo "  Обновление остановлено, файлы не тронуты. Повторите через несколько минут." >&2
+        exit "$EXIT_NETWORK"
     else
         echo "  Найдена новая версия update.sh — обновляю..."
         # issue #505 class (residual, found in the same sweep): replace
@@ -3064,6 +4604,10 @@ else
         chmod +x "$_boot_staged"
         mv -f "$_boot_staged" "$SCRIPT_DIR/update.sh"
         echo "  Перезапуск..."
+        # #1010 F17: exec replaces the process, so the EXIT trap never runs and the temp
+        # directory (update.sh.new, update.sh.err) would stay behind: remove it first.
+        rm -rf "$TMPDIR_UPDATE"
+        export IWE_UPDATE_STEP0_REEXECED=1
         exec bash "$SCRIPT_DIR/update.sh" "$@"
     fi
 fi
@@ -3112,20 +4656,55 @@ fi
 
 # Parse version from manifest
 UPSTREAM_VERSION=$(manifest_version "$MANIFEST")
+# Shown next to upstream so a pilot running the same install on two machines
+# sees at a glance whether they are about to converge or diverge.
+INSTALLED_VERSION=$(manifest_version "$SCRIPT_DIR/update-manifest.json" 2>/dev/null)
+if [ -n "$INSTALLED_VERSION" ]; then
+    echo "  Установленная версия: $INSTALLED_VERSION"
+fi
 echo "  Версия upstream: $UPSTREAM_VERSION"
 echo ""
 
 # === Fast check (issue #230): manifest-content comparison, skips the ~330-file download loop ===
-# Достаточно для светофора Day Open (шаг 5) — полный список изменений всё ещё
-# доступен через `--check` без `--fast`.
+# Enough for the Day Open traffic light (step 5) — the full change list is still
+# available via `--check` without `--fast`.
 #
-# issue #288: version-only сравнение молчало, когда files[] менялся (файлы
-# добавлены/удалены/переименованы) без бампа версии — «✓ обновлений нет»,
-# хотя доступны новые файлы. Манифест уже скачан выше (Step 1), поэтому
-# сравнение хэша files[] той же стоимости, что версии, но ловит состав, не
-# только номер. python3 недоступен → откат на version-only с явной пометкой
-# (не тихий даунгрейд гарантии).
+# issue #288: the version-only comparison stayed silent when files[] changed (files
+# added/removed/renamed) without a version bump — "✓ обновлений нет",
+# even though new files were available. The manifest is already downloaded above (Step 1), so
+# comparing the files[] hash costs the same as the version, but catches the composition, not
+# just the number. python3 unavailable → fall back to version-only with an explicit note
+# (not a silent downgrade of the guarantee).
 if $CHECK_ONLY && $FAST_CHECK; then
+    # issue #1185: the fast path used to skip straight to the version/files
+    # comparison below, which only reports "differs" either way -- a local
+    # install ahead of the release read as "update available" instead of
+    # "applying this would roll you back". Same check and wording as the
+    # full --check path (#863), just run before the fast-path exit instead
+    # of after the full file-diff walk.
+    _fast_rollback_code=1
+    if detect_release_rollback; then
+        _fast_rollback_code=0
+    else
+        _fast_last_rc=$?
+        [ "$_fast_last_rc" -eq 2 ] && _fast_rollback_code=2
+    fi
+    if [ "$_fast_rollback_code" -eq 0 ]; then
+        echo "🔴 ВНИМАНИЕ: локальная установка новее того, что доставит этот канал."
+        echo "   Применение этого обновления ОТКАТИТ установку на более старый снимок."
+        rollback_channel_hint
+        echo ""
+    elif [ "$_fast_rollback_code" -eq 2 ]; then
+        echo "⚠️ ВНИМАНИЕ: не удалось проверить историю релиза; автоматическое применение с --yes заблокировано."
+        rollback_channel_hint
+        echo ""
+    fi
+
+    # WP-529 Phase 220: the "what changes for me" summary needs the release's CHANGELOG.md,
+    # which --fast never downloads; say so instead of staying silent.
+    echo "ℹ Сводка «Главное в этом обновлении» в режиме --fast недоступна: файлы релиза не скачиваются. Полная проверка со сводкой: bash update.sh --check"
+    echo ""
+
     LOCAL_MANIFEST="$SCRIPT_DIR/update-manifest.json"
     LOCAL_VERSION=""
     [ -f "$LOCAL_MANIFEST" ] && LOCAL_VERSION=$(manifest_version "$LOCAL_MANIFEST")
@@ -3139,7 +4718,7 @@ if $CHECK_ONLY && $FAST_CHECK; then
 import json, sys
 def files_key(path):
     try:
-        with open(path) as f:
+        with open(path, encoding='utf-8') as f:
             data = json.load(f)
     except Exception:
         return None
@@ -3176,20 +4755,22 @@ else:
         echo "⚠ Версия отличается: локально v${LOCAL_VERSION:-неизвестно}, upstream v$UPSTREAM_VERSION."
         echo "  Для полного списка изменений: bash update.sh --check (без --fast)."
     fi
+    echo ""
+    echo "Вердикт о готовности не выдаётся: --fast сверяет только версию. Для вердикта: bash update.sh --check"
     exit 0
 fi
 
-# === Repair-pass для critical runtime files (issue #226) ===
-# Закрывает два gap-а:
-#   (1) «UNCHANGED ⇒ файл отсутствует» — ручное удаление / сбой предыдущего update.
-#   (2) «UNCHANGED ⇒ файл stale» — файл есть, но hash расходится с FMT source
-#       (возникает при частичном применении update, dirty workspace, или если workspace
-#       не перезаписывал существующий файл при прошлом update).
-# Функция (не инлайн), потому что нужна ДО раннего "TOTAL_CHANGES=0 ⇒ exit 0"
-# (иначе repair недостижим ровно тогда, когда он нужнее всего — SCRIPT_DIR уже
-# на актуальной версии от предыдущего запуска, а workspace остался stale) И
-# после обычной propagation (Step 6) — чтобы не дублировать работу NEW/UPDATED_FILES.
-# REPAIRED — глобальный счётчик, читается вызывающим кодом после возврата.
+# === Repair-pass for critical runtime files (issue #226) ===
+# Closes two gaps:
+#   (1) "UNCHANGED ⇒ file is missing" — manual deletion / failure of a previous update.
+#   (2) "UNCHANGED ⇒ file is stale" — the file exists but its hash diverges from the FMT source
+#       (happens with a partially applied update, a dirty workspace, or if the workspace
+#       did not overwrite the existing file during the previous update).
+# A function (not inline) because it is needed BEFORE the early "TOTAL_CHANGES=0 ⇒ exit 0"
+# (otherwise repair is unreachable exactly when it is needed most — SCRIPT_DIR is already
+# at the current version from a previous run, while the workspace stayed stale) AND
+# after the normal propagation (Step 6) — so as not to duplicate the work of NEW/UPDATED_FILES.
+# REPAIRED — a global counter, read by the calling code after return.
 sync_workspace_agents() {
     [ -f "$SCRIPT_DIR/AGENTS.md" ] || return 0
     local ws_agents_new="$TMPDIR_UPDATE/ws-agents-new-substituted.md"
@@ -3247,7 +4828,7 @@ repair_pass() {
     if py_available; then
         if ! $PY_BIN -c "
 import json, sys
-with open(sys.argv[1]) as f:
+with open(sys.argv[1], encoding='utf-8') as f:
     data = json.load(f)
 for entry in data.get('files', []):
     print(entry['path'] + '|')
@@ -3272,18 +4853,18 @@ for entry in data.get('files', []):
                 fname=$(basename "$fpath")
                 [ "$fname" = "MEMORY.md" ] && continue
                 if [ -d "$CLAUDE_MEMORY_DIR" ]; then
-                    # Относительный путь от memory/ сохраняет вложенность (issue #287/#294) —
-                    # basename ронял memory/reference/agent-core.md на плоский memory/agent-core.md,
-                    # и 9 ссылок на него в CLAUDE.md указывали в никуда.
+                    # The relative path from memory/ preserves nesting (issue #287/#294) —
+                    # basename dropped memory/reference/agent-core.md onto a flat memory/agent-core.md,
+                    # and 9 links to it in CLAUDE.md pointed nowhere.
                     rel="${fpath#memory/}"
                     mem_dst="$CLAUDE_MEMORY_DIR/$rel"
                     mkdir -p "$(dirname "$mem_dst")"
                     if [ -f "$mem_dst" ] && is_personal_config "$fname"; then
-                        : # личный L4-конфиг без frontmatter (day-rhythm-config.yaml) — НЕ stale-repair
+                        : # a personal L4 config without frontmatter (day-rhythm-config.yaml) — NOT stale-repair
                     elif [ -f "$mem_dst" ] && is_author_mode; then
-                        # issue #238: та же дыра, что уже закрыта для .claude/*-веток ниже —
-                        # автор мог доработать live-копию memory-файла напрямую, stale-repair
-                        # молча затирал бы её версией из SCRIPT_DIR. An owner: user copy keeps
+                        # issue #238: the same hole already closed for the .claude/* branches below —
+                        # the author could have reworked the live copy of a memory file directly, stale-repair
+                        # would silently clobber it with the version from SCRIPT_DIR. An owner: user copy keeps
                         # its quiet report (report_author_user_memory), as before #965/#967.
                         if is_user_owned_memory "$mem_dst"; then
                             report_author_user_memory "$fpath" "$mem_dst"
@@ -3303,9 +4884,10 @@ for entry in data.get('files', []):
             # them). repair_pass() iterates the WHOLE manifest (every declared
             # path, not just subdirectories), so a missing/stale loose file needs
             # the same repair arm as the subdir ones, or it is silently skipped.
-            .claude/skills/*|.claude/hooks/*|.claude/rules/*|.claude/rules-lazy/*|.claude/lib/*|.claude/bin/*|.claude/config/*|.claude/detectors/*|.claude/scripts/*|.claude/agents/*|.claude/styles/*|.claude/templates/*|.claude/*.yaml|.claude/*.yml|.claude/*.example)
+            .claude/skills/*|.claude/hooks/*|.claude/rules/*|.claude/rules-lazy/*|.claude/lib/*|.claude/bin/*|.claude/config/*|.claude/detectors/*|.claude/scripts/*|.claude/agents/*|.claude/styles/*|.claude/templates/*|.claude/*.yaml|.claude/*.yml|.claude/*.example|.codex/*)
                 dst="$WORKSPACE_DIR/$fpath"
                 if [ ! -f "$dst" ]; then
+                    skip_author_readonly_target "$fpath" "$dst" && continue
                     mkdir -p "$(dirname "$dst")"
                     if copy_platform_file_preserving_user_space "$SCRIPT_DIR/$fpath" "$dst" "$fpath"; then
                         case "$fpath" in *.sh|.claude/bin/*) chmod +x "$dst" ;; esac
@@ -3362,13 +4944,13 @@ for entry in data.get('files', []):
 # Wrapped in a function so both the early-exit paths and Step 6 can call it.
 sync_workspace_claude_md() {
     CLAUDE_UPDATED=false
-    # issue #289: раньше это было гейтом по членству "CLAUDE.md" в NEW_FILES/
-    # UPDATED_FILES этого прогона — если Step 5 упал на конфликте, пилот разрешил
-    # маркеры вручную и перезапустил update.sh, FMT-копия во втором прогоне уже ==
-    # upstream → в UPDATED_FILES ничего не попадает → Step 6 молча пропускался,
-    # workspace-копия и её .claude.md.base замирали навсегда без предупреждения.
-    # Теперь триггер — реальное расхождение база/FMT-копия, а не факт правки в
-    # ЭТОМ прогоне: закрывает и обрыв-и-перезапуск, и любой другой пропуск Step 5.
+    # issue #289: this used to be a gate on membership of "CLAUDE.md" in NEW_FILES/
+    # UPDATED_FILES of this run — if Step 5 failed on a conflict, the pilot resolved the
+    # markers by hand and re-ran update.sh, the FMT copy in the second run was already ==
+    # upstream → nothing lands in UPDATED_FILES → Step 6 was silently skipped,
+    # the workspace copy and its .claude.md.base froze forever without a warning.
+    # Now the trigger is a real base/FMT-copy divergence, not the fact of an edit in
+    # THIS run: this closes both the abort-and-restart and any other skip of Step 5.
     NEEDS_WS_CLAUDE_SYNC=false
     if [ -f "$SCRIPT_DIR/CLAUDE.md" ]; then
         WS_NEW="$TMPDIR_UPDATE/ws-claude-new-substituted.md"
@@ -3471,11 +5053,17 @@ sync_workspace_claude_md() {
             # pilot's file untouched and surface it the same way an unresolved merge
             # conflict is surfaced, instead of guessing.
             WS_USER_SECTION=$(sed -n '/^<!-- USER-SPACE/,/^<!-- \/USER-SPACE/p' "$WS_CURRENT")
-            if [ -n "$WS_USER_SECTION" ]; then
+            if [ -n "$WS_USER_SECTION" ] && ! WS_BACKUP_DIR=$(claude_backup_before_replace "$WS_CURRENT"); then
+                # #1004: no backup, no replacement.
+                CLAUDE_BASE_MISSING_FILES+=("$WS_CURRENT")
+                echo "  ⚠ $WS_CURRENT НЕ тронут — не удалось сделать резервную копию перед заменой."
+                echo "    Сверьте свои правки вручную с шаблонной версией: diff \"$WS_CURRENT\" \"$WS_NEW\""
+            elif [ -n "$WS_USER_SECTION" ]; then
+                echo "  ⚠ $WS_CURRENT: правки вне блока USER-SPACE будут заменены версией шаблона; резервная копия: $WS_BACKUP_DIR"
                 cp "$WS_NEW" "$WS_CURRENT"
                 sed_inplace '/^<!-- USER-SPACE/,/^<!-- \/USER-SPACE/d' "$WS_CURRENT"
                 echo "" >> "$WS_CURRENT"
-                echo "$WS_USER_SECTION" >> "$WS_CURRENT"
+                printf '%s\n' "$WS_USER_SECTION" >> "$WS_CURRENT"
                 cp "$WS_NEW" "$WS_BASE"
                 echo "  ✓ $WS_CURRENT обновлён (USER-SPACE сохранён, базовый файл создан)"
             else
@@ -3485,13 +5073,35 @@ sync_workspace_claude_md() {
                 # merge treat the still-stale WS_CURRENT as an intentional pilot
                 # edit and clear .update-incomplete without ever really syncing it.
                 # Leave the base absent so the drift keeps surfacing until resolved.
-                CLAUDE_BASE_MISSING_FILES+=("$WS_CURRENT")
-                echo "  ⚠ $WS_CURRENT НЕ тронут — базовый файл для слияния отсутствовал."
-                echo "    Сверьте свои правки §8/§9 вручную с шаблонной версией: diff \"$WS_CURRENT\" \"$WS_NEW\""
+                if is_author_mode; then
+                    # WP-568 F11: in author_mode the workspace CLAUDE.md is the author's own
+                    # source (the template copy is derived from it), so a missing base is the
+                    # normal state, not a lost one. Same treatment as every other authored L1
+                    # file: untouched, one line, no blocking of .update-incomplete.
+                    echo "  ⚠ $WS_CURRENT — author_mode: базового файла для слияния нет, авторская копия не тронута. Сверь: diff \"$WS_CURRENT\" \"$WS_NEW\""
+                else
+                    CLAUDE_BASE_MISSING_FILES+=("$WS_CURRENT")
+                    echo "  ⚠ $WS_CURRENT НЕ тронут — базовый файл для слияния отсутствовал."
+                    echo "    Сверьте свои правки §8/§9 вручную с шаблонной версией: diff \"$WS_CURRENT\" \"$WS_NEW\""
+                fi
             fi
         fi
         CLAUDE_UPDATED=true
     fi
+}
+
+# claude_backup_before_replace FILE — issue #1004: the no-base USER-SPACE branch replaces FILE with
+# the template version and keeps only the marked block; everything the pilot wrote outside it
+# (§8/§9 have no markers in the real format) is gone. Copy FILE into
+# $WORKSPACE_DIR/.backups/claude-md-pre-update/<run>/ first and print where it went; non-zero
+# (and nothing printed) when the copy failed: the caller must then leave FILE untouched.
+claude_backup_before_replace() {
+    local src="$1" dir
+    dir="${WORKSPACE_DIR:-$SCRIPT_DIR}/.backups/claude-md-pre-update/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    [ -L "${WORKSPACE_DIR:-$SCRIPT_DIR}/.backups" ] && return 1
+    mkdir -p "$dir" || return 1
+    cp -p "$src" "$dir/$(basename "$(dirname "$src")")-$(basename "$src")" || return 1
+    printf '%s\n' "$dir"
 }
 
 # claude_template_copy_is_replaceable FILE — B1 (WP-7 F193): setup.sh (since v0.38.10) keeps the
@@ -3546,12 +5156,59 @@ claude_record_usable() {
 #     is read only when claude_record_usable accepts it).
 # A copy edited and then committed by hand passes the second test; its text stays in the history.
 claude_template_copy_is_pristine() {
-    local copy="$1" delivered committed copy_hash record
+    local copy="$1" committed
+    claude_template_copy_is_delivered "$copy" && return 0
+    [ -n "$CLAUDE_PROVEN_COPY_HASH_CANDIDATE" ] || return 1
+    command -v git >/dev/null 2>&1 || return 1
+    committed=$(git -C "$SCRIPT_DIR" rev-parse --verify -q "HEAD:CLAUDE.md" 2>/dev/null) || return 1
+    [ "$(git -C "$SCRIPT_DIR" hash-object -- "$copy" 2>/dev/null)" = "$committed" ] || return 1
+    CLAUDE_PROVEN_COPY_HASH="$CLAUDE_PROVEN_COPY_HASH_CANDIDATE"
+}
+
+# claude_template_copy_matches_legacy_base COPY BASE — proof for an install made by setup.sh up to 0.36, whose
+# manifest lists paths without sha256 (rc.10 CI: the delivered-proof never held there). That setup wrote BASE as
+# COPY with the install's .exocortex.env values put in place of its {{KEYS}}, so COPY substituted the same way
+# equals BASE byte for byte only while COPY is unedited since BASE was written. Sets CLAUDE_PROVEN_COPY_HASH.
+claude_template_copy_matches_legacy_base() {
+    local copy="$1" base="$2" env_file=""
+    py_available || return 1
+    [ -f "${WORKSPACE_DIR:-}/.exocortex.env" ] && env_file="$WORKSPACE_DIR/.exocortex.env"
+    [ -z "$env_file" ] && [ -f "$SCRIPT_DIR/.exocortex.env" ] && env_file="$SCRIPT_DIR/.exocortex.env"
+    [ -n "$env_file" ] || return 1
+    # shellcheck disable=SC2086 # PY_BIN may be "py -3"
+    $PY_BIN - "$copy" "$base" "$env_file" <<'PY' || return 1
+import re
+import sys
+
+copy, base, env = (open(path, encoding="utf-8").read() for path in sys.argv[1:4])
+values = {}
+for line in env.splitlines():
+    match = re.match(r"^([A-Z_][A-Z0-9_]*)=(.*)$", line)
+    if match:
+        value = match.group(2).strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[match.group(1)] = value
+substituted = re.sub(r"\{\{([A-Z_][A-Z0-9_]*)\}\}", lambda m: values.get(m.group(1), m.group(0)), copy)
+sys.exit(0 if substituted == base else 1)
+PY
+    CLAUDE_PROVEN_COPY_HASH=$(hash_file "$copy" 2>/dev/null) || CLAUDE_PROVEN_COPY_HASH=""
+}
+
+# claude_template_copy_is_delivered FILE — the first two proofs above only: FILE is what the installed
+# manifest lists or what update.sh itself wrote last time. The HEAD proof is left out on purpose: update.sh
+# up to 0.36 committed the whole template clone after every run, so a pilot's edit made before that is in
+# HEAD too (cold review of the 0.42 rc.10 fix). Sets CLAUDE_PROVEN_COPY_HASH on success and leaves the
+# copy's hash in CLAUDE_PROVEN_COPY_HASH_CANDIDATE for the HEAD proof.
+claude_template_copy_is_delivered() {
+    local copy="$1" delivered copy_hash record
     CLAUDE_PROVEN_COPY_HASH=""
+    CLAUDE_PROVEN_COPY_HASH_CANDIDATE=""
     # One read: the hash the proof is about is the one the record keeps (the copy must not be edited while
     # update.sh runs; an editor saving between two reads is outside what this can promise).
     copy_hash=$(hash_file "$copy" 2>/dev/null) || copy_hash=""
     [ -n "$copy_hash" ] || return 1
+    CLAUDE_PROVEN_COPY_HASH_CANDIDATE="$copy_hash"
     delivered=$(manifest_sha256_of "$SCRIPT_DIR/update-manifest.json" "CLAUDE.md" 2>/dev/null) || delivered=""
     if [ -n "$delivered" ] && [ "$copy_hash" = "$delivered" ]; then
         CLAUDE_PROVEN_COPY_HASH="$copy_hash"
@@ -3562,10 +5219,7 @@ claude_template_copy_is_pristine() {
         CLAUDE_PROVEN_COPY_HASH="$copy_hash"
         return 0
     fi
-    command -v git >/dev/null 2>&1 || return 1
-    committed=$(git -C "$SCRIPT_DIR" rev-parse --verify -q "HEAD:CLAUDE.md" 2>/dev/null) || return 1
-    [ "$(git -C "$SCRIPT_DIR" hash-object -- "$copy" 2>/dev/null)" = "$committed" ] || return 1
-    CLAUDE_PROVEN_COPY_HASH="$copy_hash"
+    return 1
 }
 
 # claude_record_delivered NEWFILE — remember two sha256 values: the template copy about to be replaced, as
@@ -3630,6 +5284,22 @@ claude_conflict_gate() {
     fi
 }
 
+# claude_nested_markers_gate — exit EXIT_CONFLICT while either CLAUDE.md still carries <<<<<<< markers.
+# Both the apply path and the "nothing to update" path call it: a run interrupted on a conflict leaves the
+# conflicted copy delivered, so the retry finds nothing to download and used to report "Всё актуально".
+claude_nested_markers_gate() {
+    local cf conflict_marker_files=()
+    for cf in "$SCRIPT_DIR/CLAUDE.md" "$WORKSPACE_DIR/CLAUDE.md"; do
+        [ -f "$cf" ] && grep -q '^<<<<<<<' "$cf" && conflict_marker_files+=("$cf")
+    done
+    [ "${#conflict_marker_files[@]}" -gt 0 ] || return 0
+    echo ""
+    echo "ОШИБКА: обнаружены неразрешённые конфликты слияния (вложенные маркеры):"
+    for cf in "${conflict_marker_files[@]}"; do echo "  - $cf"; done
+    echo "  Разрешите их вручную и перезапустите update.sh."
+    exit "$EXIT_CONFLICT"
+}
+
 # === Step 2: Download and compare files ===
 echo "[2] Сравнение файлов..."
 
@@ -3662,7 +5332,7 @@ CLAUDE_SILENT_LOSS_FILES=()
 # command). The empty output used to be copied over CLAUDE.md as a "clean" merge.
 CLAUDE_MERGE_FAILED_FILES=()
 
-# WP-546 (peer-session 2026-08-20-11, WP-546 Ф2 consensus with Codex): the
+# WP-546 (peer-session 2026-08-20-11, WP-546 Phase 2 consensus with Codex): the
 # manifest loop used to run one `curl` per file, sequentially — 632 files at
 # ~0.65s/file (measured) means ~7min on an ordinary network, and users on
 # slower/higher-latency connections reported 40+ minutes. Split into two
@@ -3711,7 +5381,7 @@ if py_available; then
     # "no changes."
     if ! $PY_BIN -c "
 import json, sys
-with open(sys.argv[1]) as f:
+with open(sys.argv[1], encoding='utf-8') as f:
     data = json.load(f)
 for entry in data.get('files', []):
     print(entry['path'] + '|' + entry.get('desc', '') + '|' + entry.get('sha256', ''))
@@ -3726,10 +5396,10 @@ else
     # every file below counts as unverified (INTEGRITY_TAINTED, not merely
     # "checked composition only" as the old comment claimed).
     INTEGRITY_TAINTED=true
-    # WP-529 F26: одна строка в общем потоке вывода терялась между десятками
-    # других — пользователь узнавал о работе без проверки целостности только по
-    # коду возврата 4, если вообще на него смотрел. Рамка и явные последствия
-    # делают деградацию заметной в момент, когда она происходит.
+    # WP-529 F26: a single line got lost in the general output stream among dozens
+    # of others — the user learned that work proceeded without an integrity check only from
+    # return code 4, if they looked at it at all. The frame and explicit consequences
+    # make the degradation noticeable at the moment it happens.
     echo "" >&2
     echo "┌──────────────────────────────────────────────────────────────────┐" >&2
     echo "│ ⚠  ОБНОВЛЕНИЕ БЕЗ ПРОВЕРКИ ЦЕЛОСТНОСТИ                           │" >&2
@@ -3905,7 +5575,7 @@ import json, sys
 
 path = sys.argv[1]
 try:
-    with open(path) as f:
+    with open(path, encoding='utf-8') as f:
         data = json.load(f)
     for entry in data.get('excluded_paths', []):
         print(entry['path'] if isinstance(entry, dict) else entry)
@@ -3937,6 +5607,52 @@ is_fork_owned_path() {
     return 1
 }
 
+# Defined before the manifest loop: Step 2 calls it for unchanged programs that lack +x
+# (WP-529 F275); a call above the definition fails as 'command not found' = false.
+# Pattern of "executable" paths of the apply loops: files arrive via raw
+# `curl -o` without permissions, so +x is set at delivery (on a temporary
+# file before rename). issue #308: .githooks/* is not cosmetic (git silently skips a
+# non-executable hook); wp-list.py/check-claude-md-links.py — 755 in git upstream.
+# WP-529 Ф270 (F1 of the rc.3 red team): 54 programs that are 755 in git matched no pattern and
+# arrived non-executable on upgrade (scripts/iwe-notify among them: notify.sh looks it up with
+# `[ -x ]`, so every Telegram notification stopped). A delivered file that starts with `#!` is
+# a program meant to be run directly, so it gets +x too; SRC is the downloaded payload.
+update_needs_exec_bit() {
+    case "$1" in
+        *.sh | .githooks/* | .claude/bin/* | scripts/wp-list.py | scripts/check-claude-md-links.py) return 0 ;;
+    esac
+    [ -n "${2:-}" ] && [ -f "$2" ] && [ "$(head -c 2 "$2")" = "#!" ]
+}
+
+# The unchanged-program +x repair (WP-529 F275) relies on chmod taking effect. On Git Bash
+# (MSYS/MinGW) and Cygwin chmod is a no-op and `-x` follows the shebang, so a shebang-less *.sh
+# would be re-delivered on every run and the update would never report «Всё актуально» (rc.6 red
+# team F2, rc.8 F7).
+UPDATE_EXEC_REPAIR=true
+case "$(uname -s 2>/dev/null)" in MINGW* | MSYS* | CYGWIN*) UPDATE_EXEC_REPAIR=false ;; esac
+# update_exec_bit_takes_effect DIR — whether a file in DIR given the mode the plan sets for a
+# program (666 and `chmod +x`, masked by umask) would be executable. It is not under umask 177,
+# 111 or 133 (no x bit is left), in a directory the run cannot write, or on a noexec mount: there
+# a program whose mode has the owner x bit is still not executable (`-x` is false). The repair
+# would then queue the same programs on every run (rc.8 red team F7). Nothing is written, so
+# --check reaches the same verdict as the run (rc.10 red team F9). With no such program to look
+# at, a noexec mount cannot be told and the repair stays on, in both modes alike.
+update_exec_bit_takes_effect() {
+    local _um _mode _program
+    _um=$(umask)
+    _mode=$(( (8#666 & ~8#$_um) | (8#111 & ~8#$_um) ))
+    [ $(( _mode & 8#100 )) -ne 0 ] || return 1
+    [ -d "$1" ] && [ -w "$1" ] || return 1
+    _program=$(find "$1" -maxdepth 2 -type f -name '*.sh' -perm -u+x 2>/dev/null | head -n 1) || true
+    [ -z "$_program" ] || [ -x "$_program" ]
+}
+UPDATE_EXEC_REPAIR_OFF_HERE=false
+if $UPDATE_EXEC_REPAIR && ! update_exec_bit_takes_effect "$SCRIPT_DIR"; then
+    UPDATE_EXEC_REPAIR=false
+    UPDATE_EXEC_REPAIR_OFF_HERE=true
+fi
+EXEC_REPAIR_SKIPPED=()
+
 while IFS='|' read -r fpath fdesc expected_hash; do
     [ -z "$fpath" ] && continue
     # issue #402 (defect 3): native Windows Python prints \r\n even inside a
@@ -3963,18 +5679,28 @@ while IFS='|' read -r fpath fdesc expected_hash; do
         fi
         continue
     fi
-    # skip-if-hash-matches (WP-546 Ф2): a manifest sha256 that already matches
+    # skip-if-hash-matches (WP-546 Phase 2): a manifest sha256 that already matches
     # the local file needs no network round-trip at all — this is the other
     # half of the speedup alongside parallel download, since a typical update
     # leaves most files unchanged.
     if [ -n "$expected_hash" ] && [ -f "$SCRIPT_DIR/$fpath" ] && [ "$(hash_file "$SCRIPT_DIR/$fpath")" = "$expected_hash" ]; then
-        UNCHANGED=$((UNCHANGED + 1))
-        continue
+        # WP-529 F275: an unchanged program without +x is still fetched, so Step 2 re-delivers it
+        # with the same content and the plan sets +x (rc.3-rc.5 upgrade runs: NOEXEC 27).
+        if ! $UPDATE_EXEC_REPAIR || [ -x "$SCRIPT_DIR/$fpath" ] || ! update_needs_exec_bit "$fpath" "$SCRIPT_DIR/$fpath"; then
+            if $UPDATE_EXEC_REPAIR_OFF_HERE && [ ! -x "$SCRIPT_DIR/$fpath" ] && update_needs_exec_bit "$fpath" "$SCRIPT_DIR/$fpath"; then
+                EXEC_REPAIR_SKIPPED+=("$fpath")
+            fi
+            UNCHANGED=$((UNCHANGED + 1))
+            continue
+        fi
     fi
     DOWNLOAD_QUEUE+=("$fpath")
     DOWNLOAD_DESCS+=("$fdesc")
     DOWNLOAD_HASHES+=("$expected_hash")
 done < "$MANIFEST_PARSED"
+if [ ${#EXEC_REPAIR_SKIPPED[@]} -gt 0 ]; then
+    echo "⚠ Право на запуск здесь не ставится (umask $(umask) или том смонтирован с noexec): ${#EXEC_REPAIR_SKIPPED[@]} программ остаются без +x и не перевыкладываются при каждом запуске. Поставьте право вручную (chmod +x) или смените umask/том: ${EXEC_REPAIR_SKIPPED[*]}" >&2
+fi
 
 # curl_supports_parallel_batch — one-time capability probe (peer-session
 # 2026-08-21-09, consensus with Codex): --parallel/--parallel-max shipped
@@ -4027,17 +5753,28 @@ download_batch() {
         # bare mktemp location was outside that trap's reach.
         cfg=$(mktemp "$TMPDIR_UPDATE/curl-batch.XXXXXX")
         batch_err="$cfg.err"
+        local dst_cfg
         for p in "$@"; do
             dst="$TMPDIR_UPDATE/files/$p"
             mkdir -p "$(dirname "$dst")"
-            printf 'url = "%s/%s"\noutput = "%s"\n' "$RAW_BASE" "$p" "$dst" >> "$cfg"
+            # issue #1217 (continuation of #980): MSYS only rewrites a POSIX path
+            # inside a curl command-line argument, not inside a -K config file that
+            # curl itself reads — a native curl.exe given "output = /tmp/..." can't
+            # find that path and fails with exit 23. cygpath -m (forward slashes,
+            # drive letter) is what curl -K accepts without escaping; absent on
+            # Linux/macOS, where $dst is used as-is.
+            dst_cfg="$dst"
+            if command -v cygpath >/dev/null 2>&1; then
+                dst_cfg=$(cygpath -m "$dst" 2>/dev/null) || dst_cfg="$dst"
+            fi
+            printf 'url = "%s/%s"\noutput = "%s"\n' "$RAW_BASE" "$p" "$dst_cfg" >> "$cfg"
         done
         # shellcheck disable=SC2086  # CURL_BASE_OPTS/_CURL_SSL_OPT intentionally unquoted (multi-token flags)
         # `|| batch_rc=$?`: a batch failing outright (e.g. every URL in it
         # unreachable) must not trip `set -e` and abort the whole update —
         # the per-file presence check right after this call is what
         # actually decides success per file, same as the old code's
-        # per-file `if curl ...` (Ф2 peer-session review; all found live
+        # per-file `if curl ...` (Phase 2 peer-session review; all found live
         # testing this exact function).
         # -sS (not the default progress meter): stderr goes to a file whose last
         # line names the cause, shown below only when the batch failed (#980).
@@ -4115,7 +5852,7 @@ verify_batch_integrity() {
             # its final fate — but the specific reason (integrity, not a
             # network failure) matters for diagnosis and was silently lost
             # when this check moved out of the old per-file loop, which did
-            # print it (setup/test-update-issue-226.sh Scenario C caught the
+            # print it (scripts/tests/test-update-issue-226.sh Scenario C caught the
             # regression).
             echo "  ⚠ $fpath: sha256 не совпадает с манифестом" >&2
             rm -f "$remote_file"
@@ -4131,7 +5868,7 @@ if [ ${#DOWNLOAD_QUEUE[@]} -gt 0 ]; then
     fi
     download_batch "${DOWNLOAD_QUEUE[@]}"
 
-    # Integrity check BEFORE building the retry queue (Ф2 peer-session
+    # Integrity check BEFORE building the retry queue (Phase 2 peer-session
     # review: the original version checked integrity only in the final loop,
     # after retry — so a hash mismatch could never actually get retried
     # despite the comment below promising it).
@@ -4187,10 +5924,10 @@ for _dq_i in "${!DOWNLOAD_QUEUE[@]}"; do
         # Existing file — compare hashes
         LOCAL_HASH=$(hash_file "$SCRIPT_DIR/$fpath")
         REMOTE_HASH=$(hash_file "$REMOTE_FILE")
-        # issue #254: merge-managed файл (3-way merge, напр. CLAUDE.md) законно
-        # расходится с upstream локальными кастомизациями → local≠remote всегда.
-        # Для таких файлов детектор сравнивает base↔remote: upstream не двигался
-        # с последнего merge — «без изменений». Детект по наличию .base-файла.
+        # issue #254: a merge-managed file (3-way merge, e.g. CLAUDE.md) legitimately
+        # diverges from upstream through local customizations → local≠remote always.
+        # For such files the detector compares base↔remote: upstream has not moved
+        # since the last merge — "no changes". Detection by the presence of a .base file.
         MERGE_BASE="$(dirname "$fpath")/.$(basename "$fpath" | tr '[:upper:]' '[:lower:]').base"
         if [ -f "$SCRIPT_DIR/$MERGE_BASE" ]; then
             BASE_HASH=$(hash_file "$SCRIPT_DIR/$MERGE_BASE")
@@ -4199,8 +5936,17 @@ for _dq_i in "${!DOWNLOAD_QUEUE[@]}"; do
                 continue
             fi
         fi
+        COMPARE_FILE="$REMOTE_FILE"
+        if [ "$LOCAL_HASH" != "$REMOTE_HASH" ] && [[ "$fpath" == .claude/skills/*/SKILL.md ]]; then
+            SKILL_USER_SECTION=$(sed -n '/^<!-- USER-SPACE -->/,/^<!-- \/USER-SPACE -->/p' "$SCRIPT_DIR/$fpath")
+            if [ -n "$SKILL_USER_SECTION" ]; then
+                COMPARE_FILE="$TMPDIR_UPDATE/skill-render.tmp"
+                render_skill_with_user_section "$REMOTE_FILE" "$SKILL_USER_SECTION" "$COMPARE_FILE"
+                REMOTE_HASH=$(hash_file "$COMPARE_FILE")
+            fi
+        fi
         if [ "$LOCAL_HASH" != "$REMOTE_HASH" ]; then
-            DIFF_COUNT=$(diff "$SCRIPT_DIR/$fpath" "$REMOTE_FILE" 2>/dev/null | grep -c '^[<>]' || true); DIFF_COUNT=${DIFF_COUNT:-?}
+            DIFF_COUNT=$(diff "$SCRIPT_DIR/$fpath" "$COMPARE_FILE" 2>/dev/null | grep -c '^[<>]' || true); DIFF_COUNT=${DIFF_COUNT:-?}
             UPDATED_FILES+=("$fpath")
             UPDATED_LINES+=("$DIFF_COUNT")
             # issues #965/#967: the version update.sh installed last time, before Step 5 replaces
@@ -4208,41 +5954,66 @@ for _dq_i in "${!DOWNLOAD_QUEUE[@]}"; do
             case "$fpath" in
                 memory/*.md|memory/*.yaml|memory/*.yml) record_memory_old_hash "$fpath" "$LOCAL_HASH" ;;
             esac
+        elif $UPDATE_EXEC_REPAIR && update_needs_exec_bit "$fpath" "$REMOTE_FILE" && [ ! -x "$SCRIPT_DIR/$fpath" ]; then
+            # WP-529 F275 (rc.3 upgrade-from-release, NOEXEC 27): a program whose content did not
+            # change but which lacks +x (a git mode flip, or an older install that delivered it
+            # without +x) is re-delivered with the same content, so the plan sets +x on it.
+            UPDATED_FILES+=("$fpath")
+            UPDATED_LINES+=("0")
         else
             UNCHANGED=$((UNCHANGED + 1))
         fi
+        [ "$COMPARE_FILE" = "$REMOTE_FILE" ] || rm -f "$COMPARE_FILE"
     fi
 done
 printf "\n"
 
-# === Step 2b: Deprecated files (устаревшие L1-файлы к удалению) ===
+# === Step 2b: Deprecated files (obsolete L1 files to remove) ===
 DEPRECATED_FOUND=()
 DEPRECATED_REASONS=()
+DEPRECATED_TRACKED_KEPT=()
 
-if is_upstream_git_mirror; then
-    echo "  ⚠ Каталог шаблона — git-зеркало с remote upstream: удаление устаревших файлов пропущено. Их должен удалить сам канон."
-else
-while IFS='|' read -r fpath freason; do
-    [ -z "$fpath" ] && continue
+# queue_deprecated PATH REASON — queue a template file for the move to the run's backup, under
+# the guards every removal shares; also used for the files a confirmed rollback leaves behind.
+queue_deprecated() {
+    local fpath="$1" freason="$2" fscope="${3:-}"
+    [ -z "$fpath" ] && return 0
     # Same guard as the download loop above: a protected user file must never be
     # deleted either, even if a future manifest lists it as deprecated by mistake
     # (bug found 2026-07-23 — sessions/00-index.md was listed, protection didn't apply).
-    is_protected_user_file "$fpath" && continue
+    is_protected_user_file "$fpath" && return 0
     # issue #660 (cold-context review finding): without this, a fork-declared
     # excluded_paths entry protected a file from being silently OVERWRITTEN
     # but not from being silently DELETED if a future upstream manifest
     # listed the same path under deprecated_files — defeating the guarantee
     # this whole feature exists to give.
-    is_fork_owned_path "$fpath" && continue
+    is_fork_owned_path "$fpath" && return 0
+    # issue #1010 F9: a path the local template clone still tracks in git is
+    # part of that checkout; deleting it leaves the clone with a tracked
+    # deletion after a clean update. Keep it and say so once.
+    if [ -f "$SCRIPT_DIR/$fpath" ] && git -C "$SCRIPT_DIR" ls-files --error-unmatch -- "$fpath" >/dev/null 2>&1; then
+        # 0.43.1: the template repository still carries a repo-only (excluded) file; a clone
+        # keeps it like the canon does, so there is nothing to remove and no command to print.
+        [ "$fscope" = repo-only ] && return 0
+        DEPRECATED_TRACKED_KEPT+=("$fpath")
+        return 0
+    fi
     if [ -f "$SCRIPT_DIR/$fpath" ]; then
         DEPRECATED_FOUND+=("$fpath")
         DEPRECATED_REASONS+=("${freason:-устарел}")
     fi
+}
+
+if is_upstream_git_mirror; then
+    echo "  ⚠ Каталог шаблона — git-зеркало с remote upstream: удаление устаревших файлов пропущено. Их должен удалить сам канон."
+else
+while IFS='|' read -r fpath freason fscope; do
+    queue_deprecated "$fpath" "$freason" "$fscope"
 done < <(
     if py_available; then
         $PY_BIN -c "
 import json, sys
-with open(sys.argv[1]) as f:
+with open(sys.argv[1], encoding='utf-8') as f:
     data = json.load(f)
 # 2026-08-22 (external report): a path present in BOTH the delivered files
 # set and deprecated_files is a generator inconsistency — removal deleted 10
@@ -4250,14 +6021,59 @@ with open(sys.argv[1]) as f:
 # the conflict is reported, never acted on. generate-manifest.sh now filters
 # this at the source; this guard protects against a bad published manifest.
 delivered = {e.get('path') for e in data.get('files', [])}
+excluded = {e if isinstance(e, str) else e.get('path') for e in data.get('excluded_paths', [])}
 for entry in data.get('deprecated_files', []):
     path = entry.get('path','')
     if path in delivered:
         print('  ⚠ %s: и в поставке, и в deprecated_files — удаление пропущено (несогласованный манифест)' % path, file=sys.stderr)
         continue
-    print(path + '|' + entry.get('reason',''))
+    # A reason carries no '|' (generate-manifest writes them); the third field marks a file the
+    # template repository still holds as repo-only.
+    print(path + '|' + entry.get('reason','').replace('|', '/') + '|' + ('repo-only' if path in excluded else ''))
 " "$MANIFEST" || true
     fi)
+fi
+
+# queue_rollback_leftovers — after a confirmed ROLLBACK, queue the files that only the newer
+# installed release delivered: absent from the target manifest, still byte-identical to the
+# installed manifest (an edited file is the user's and stays). Before this a rollback 0.42 → 0.41.11
+# left 24 files of 0.42 behind (WP-529 Ф270, F4 of the v0.42.0-rc.4 red team).
+queue_rollback_leftovers() {
+    local installed="$SCRIPT_DIR/update-manifest.json" fpath state kept=()
+    # The program goes through -c, not a heredoc inside <( ): bash 3.2 of macOS cannot parse the latter.
+    local scan='
+import hashlib, json, os, sys
+
+def files(path):
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    return {e["path"]: e.get("sha256", "") for e in data.get("files", []) if isinstance(e, dict)}
+
+installed, target, root = files(sys.argv[1]), files(sys.argv[2]), sys.argv[3]
+for path in sorted(set(installed) - set(target)):
+    full = os.path.join(root, path)
+    if not os.path.isfile(full) or os.path.islink(full):
+        continue
+    with open(full, "rb") as fh:
+        digest = hashlib.sha256(fh.read()).hexdigest()
+    print(path + "|" + ("same" if digest == installed[path] else "edited"))
+'
+    is_upstream_git_mirror && return 0
+    py_available && [ -f "$installed" ] || return 0
+    while IFS='|' read -r fpath state; do
+        case "$state" in
+            same) queue_deprecated "$fpath" "есть только в установленном выпуске, откат" ;;
+            edited) kept+=("$fpath") ;;
+        esac
+    done < <($PY_BIN -c "$scan" "$installed" "$MANIFEST" "$SCRIPT_DIR")
+    if [ "${#kept[@]}" -gt 0 ]; then
+        echo "  ○ Файлы установленного выпуска, которых нет в $UPSTREAM_VERSION, изменены вами — оставлены: ${kept[*]}"
+    fi
+}
+
+if [ "${#DEPRECATED_TRACKED_KEPT[@]}" -gt 0 ]; then
+    echo "  ○ Устаревшие по манифесту, но отслеживаются git этой копии шаблона — оставлены: ${DEPRECATED_TRACKED_KEPT[*]}"
+    echo "    Удалить из своей копии: git -C \"$SCRIPT_DIR\" rm -- ${DEPRECATED_TRACKED_KEPT[*]}"
 fi
 
 TOTAL_CHANGES=$(( ${#NEW_FILES[@]} + ${#UPDATED_FILES[@]} + ${#DEPRECATED_FOUND[@]} ))
@@ -4302,7 +6118,7 @@ if $INTEGRITY_TAINTED; then
     echo ""
 fi
 
-# WP-529 Ф2: TOTAL_CHANGES=0 branch below already refuses to apply anything and
+# WP-529 Phase 2: the TOTAL_CHANGES=0 branch below already refuses to apply anything and
 # leaves the local manifest version untouched when a download/integrity check
 # failed. But when OTHER files genuinely changed (TOTAL_CHANGES>0), nothing
 # used to stop Step 5 from applying those and then Step 6e replacing the local
@@ -4328,6 +6144,11 @@ if [ "$TOTAL_CHANGES" -eq 0 ] && [ ${#SKIPPED_DOWNLOAD[@]} -gt 0 ]; then
     echo "  Повторите запуск, когда сеть будет доступна. Версия манифеста намеренно не синхронизирована."
     if $CHECK_ONLY; then
         assert_self_unmutated
+        # WP-529 F244: an incomplete comparison is not "up to date" — it used
+        # to exit 0 here, a green preview nobody had actually verified.
+        print_check_verdict "нельзя подтвердить"
+        echo "Причина: ${#SKIPPED_DOWNLOAD[@]} файл(ов) не скачались или не прошли проверку целостности."
+        exit "$EXIT_NETWORK"
     else
         # Evgenii Red Team review 2026-08-19 (defect #3 continued, found on the
         # sibling branch below): the TOTAL_CHANGES=0 branch two if-blocks down
@@ -4337,7 +6158,11 @@ if [ "$TOTAL_CHANGES" -eq 0 ] && [ ${#SKIPPED_DOWNLOAD[@]} -gt 0 ]; then
         # writes to disk with no open transaction, so a build-runtime failure
         # here would exit EXIT_RUNTIME with no .update-incomplete marker at all.
         # Same three calls, same order, as the branch below.
+        require_env_before_update
         begin_update_transaction
+        # Before repair_pass and the workspace sync: they would carry the template copy's <<<<<<< markers
+        # into the workspace CLAUDE.md and its base. After begin, so .update-incomplete stays.
+        claude_nested_markers_gate
         repair_pass
         # issue #541 hvost 2 (#540): Step 6 (main apply-path) never runs from
         # this early-exit branch, so the workspace CLAUDE.md/.claude.md.base
@@ -4348,22 +6173,24 @@ if [ "$TOTAL_CHANGES" -eq 0 ] && [ ${#SKIPPED_DOWNLOAD[@]} -gt 0 ]; then
         if ! run_post_apply_backfills_or_die; then
             exit "$EXIT_RUNTIME"
         fi
+        # #1010 F7: the conflict gate exits BEFORE the marker is cleared: an unresolved CLAUDE.md
+        # conflict (exit 49) must leave .update-incomplete in place.
+        claude_conflict_gate
         finish_update_transaction
         report_settings_merge_drift
-        claude_conflict_gate
     fi
     exit 0
 fi
 
 if [ "$TOTAL_CHANGES" -eq 0 ]; then
-    # issue #226: TOTAL_CHANGES=0 значит SCRIPT_DIR уже совпадает с upstream — но
-    # workspace мог остаться stale (прерванный предыдущий запуск). Чиним прямо тут,
-    # иначе repair-pass ниже никогда не выполнится (недостижим после этого exit).
-    # bug-2026-07-11-update-sh-author-mode-blind-clobber: repair_pass() пишет файлы
-    # на диск — под --check (без --fast) это ложное «превью без изменений».
-    # issue #350: это самая частая ветка, и именно в ней превью раньше говорило
-    # «всё актуально» и выходило, а обычный запуск тут же чинил рабочую копию —
-    # писал в .claude/, память и .iwe-runtime/. Перечень адресатов печатается и здесь.
+    # issue #226: TOTAL_CHANGES=0 means SCRIPT_DIR already matches upstream — but
+    # the workspace may have stayed stale (an interrupted previous run). We fix it right here,
+    # otherwise the repair-pass below never runs (unreachable after this exit).
+    # bug-2026-07-11-update-sh-author-mode-blind-clobber: repair_pass() writes files
+    # to disk — under --check (without --fast) that is a false "preview without changes".
+    # issue #350: this is the most frequent branch, and it is exactly where the preview used to say
+    # "all up to date" and exit, while a normal run immediately repaired the working copy —
+    # writing into .claude/, memory and .iwe-runtime/. The list of targets is printed here too.
     print_extra_write_targets
     if $CHECK_ONLY; then
         echo "  ℹ Режим --check: repair-pass пропущен (может чинить workspace, запусти без --check)."
@@ -4377,17 +6204,21 @@ if [ "$TOTAL_CHANGES" -eq 0 ]; then
         # (message text: "no transaction was opened" was true only because
         # nothing ever opened one here — the actual bug was the missing open,
         # not the message).
+        require_env_before_update
         begin_update_transaction
+        # Before repair_pass and the workspace sync: they would carry the template copy's <<<<<<< markers
+        # into the workspace CLAUDE.md and its base. After begin, so .update-incomplete stays.
+        claude_nested_markers_gate
         repair_pass
         # issue #541 hvost 2 (#540): Step 6 (main apply-path) never runs from
         # this early-exit branch, so the workspace CLAUDE.md/.claude.md.base
         # reconciliation has to happen here too, before we can honestly claim
         # "Всё актуально".
         sync_workspace_claude_md
-        # issue #279: TOTAL_CHANGES=0 сравнивает только содержимое файлов, не
-        # версию в update-manifest.json — без этого локальный манифест навсегда
-        # остаётся на старой версии, и --check --fast (сравнивающий только версию)
-        # ложно сообщает об обновлении на каждом следующем прогоне.
+        # issue #279: TOTAL_CHANGES=0 compares only file contents, not
+        # the version in update-manifest.json — without this the local manifest forever
+        # stays at the old version, and --check --fast (which compares only the version)
+        # falsely reports an update on every following run.
         if [ -f "$MANIFEST" ]; then
             LOCAL_HASH_BEFORE=$(hash_file "$SCRIPT_DIR/update-manifest.json" 2>/dev/null || true)
             REMOTE_HASH=$(hash_file "$MANIFEST" 2>/dev/null || true)
@@ -4408,7 +6239,6 @@ if [ "$TOTAL_CHANGES" -eq 0 ]; then
         # the preview used to clear a live .update-incomplete from a previous
         # failed run without repair or build-runtime, disarming the contract
         # this marker now carries (runtime freshness + role-runner guard).
-        finish_update_transaction
         # issue #541 hvost 2 (#540): a stale workspace CLAUDE.md caught by
         # sync_workspace_claude_md above must not be reported as "Всё актуально" —
         # that was exactly the false success Evgenii's retry test found. Same
@@ -4416,13 +6246,25 @@ if [ "$TOTAL_CHANGES" -eq 0 ]; then
         # else, since sync_workspace_claude_md (like repair_pass) never ran
         # under --check and the tracking vars would otherwise still be at
         # their initial empty/false state here regardless.
+        # #1010 F7: the gate first, so a conflict exit keeps the marker.
         claude_conflict_gate
+        finish_update_transaction
     fi
-    # Флаги stage B осмысленны и когда обновлений нет: workspace-копии могли
-    # отстать от уже актуального шаблона (repair_pass выше их классифицировал).
+    # The stage B flags make sense even when there are no updates: workspace copies may have
+    # fallen behind the already-current template (repair_pass above classified them).
     apply_settings_merge_if_requested
     report_author_skip_summary
+    report_replaced_hooks_summary
+    report_replaced_skills_summary
+    report_secret_scan_gap_summary
+    report_executable_index_mismatches manifest
+    # WP-7 F267 stage 1: an install with nothing to update still gets its capability record.
+    if ! $CHECK_ONLY && [ -f "$SCRIPT_DIR/scripts/iwe-capabilities.sh" ]; then
+        bash "$SCRIPT_DIR/scripts/iwe-capabilities.sh" probe --announce \
+            || echo "  ⚠ iwe-capabilities.sh не записал состояние (не критично). Повторить: bash $SCRIPT_DIR/scripts/iwe-capabilities.sh probe"
+    fi
     echo "✓ Всё актуально. Обновлений нет. ($UNCHANGED файлов проверено)"
+    $CHECK_ONLY && check_verdict_exit_clean
     exit_clean
 fi
 
@@ -4440,14 +6282,14 @@ else
 fi
 if [ "$_rollback_code" -eq 0 ]; then
     ROLLBACK_DETECTED=true
-    echo "🔴 ВНИМАНИЕ: локальная установка новее последнего релиза."
-    echo "   Применение обновления release-каналом ОТКАТИТ установку на более старый снимок."
-    echo "   Чтобы получить актуальную main, запустите: IWE_UPDATE_CHANNEL=main bash update.sh"
+    echo "🔴 ВНИМАНИЕ: локальная установка новее того, что доставит этот канал."
+    echo "   Применение этого обновления ОТКАТИТ установку на более старый снимок."
+    rollback_channel_hint
     echo ""
 elif [ "$_rollback_code" -eq 2 ]; then
     ROLLBACK_UNCERTAIN=true
     echo "⚠️ ВНИМАНИЕ: не удалось проверить историю релиза; автоматическое применение с --yes заблокировано."
-    echo "   Чтобы получить актуальную main, запустите: IWE_UPDATE_CHANNEL=main bash update.sh"
+    rollback_channel_hint
     echo ""
 fi
 
@@ -4476,7 +6318,7 @@ if [ ${#UPDATED_FILES[@]} -gt 0 ]; then
 fi
 
 if [ ${#DEPRECATED_FOUND[@]} -gt 0 ]; then
-    echo "Устаревшие файлы к удалению (${#DEPRECATED_FOUND[@]}):"
+    echo "Устаревшие файлы — будут перенесены в резервную копию .backups/deprecated/ (${#DEPRECATED_FOUND[@]}):"
     for i in "${!DEPRECATED_FOUND[@]}"; do
         f="${DEPRECATED_FOUND[$i]}"
         r="${DEPRECATED_REASONS[$i]}"
@@ -4489,9 +6331,9 @@ echo "Не затрагиваются:"
 echo "  ✓ memory/MEMORY.md (личная оперативная память)"
 echo "  ✓ CLAUDE.md (3-way merge: ваши правки сохраняются)"
 echo "  ✓ extensions/ (ваши расширения протоколов)"
-# issue #348: params.yaml защищён только когда файл уже существует — на установке,
-# где его нет, он засевается из шаблона. Обещание «не затрагивается» без этой оговорки
-# читалось как «мою правку не тронут», хотя гард проверяет именно наличие файла.
+# issue #348: params.yaml is protected only when the file already exists — on an install
+# where it is absent, it is seeded from the template. The promise "not touched" without this caveat
+# read as "my edit won't be touched", although the guard checks precisely the file's presence.
 echo "  ✓ params.yaml (ваши параметры — существующий файл не перезаписывается; отсутствующий засевается из шаблона)"
 echo "  ✓ .secrets/ (ключи)"
 echo "  ✓ .claude/settings.local.json (permissions)"
@@ -4508,13 +6350,95 @@ fi
 
 # === Check-only mode ===
 if $CHECK_ONLY; then
+    # WP-529 F244: the real run refuses changes with skipped downloads
+    # (EXIT_NETWORK above, guarded by ! $CHECK_ONLY); the preview must not
+    # report them as installable.
+    if [ ${#SKIPPED_DOWNLOAD[@]} -gt 0 ]; then
+        assert_self_unmutated
+        print_check_verdict "нельзя подтвердить"
+        echo "Причина: ${#SKIPPED_DOWNLOAD[@]} файл(ов) не скачались или не прошли проверку целостности; настоящий запуск остановится."
+        exit "$EXIT_NETWORK"
+    fi
     echo "Режим --check: изменения не применяются."
     echo "Для применения: bash update.sh"
-    assert_self_unmutated
-    if ! run_sync_canary; then
-        exit "$EXIT_CANARY_FAILED"
+
+    # WP-529 Phase 220: --dry-run-strict checks the already computed delivery plan
+    # (NEW_FILES/UPDATED_FILES of this run), and does not re-parse the text of
+    # update.sh — peer-session 2026-10-22-04-wp529-continue-items, Codex's objection
+    # to Kimi's proposal (parsing the script text is fragile duplication of
+    # logic). CHECK_ONLY finishes here, before Step 5, so this is a separate
+    # verification pass, not a branch inside the apply loops.
+    # BEGIN-TESTABLE: dry-run-strict-check
+    if $STRICT_CHECK; then
+        STRICT_FAILURES=()
+        for f in "${NEW_FILES[@]}" "${UPDATED_FILES[@]}"; do
+            case "$f" in
+                /*|*..*) STRICT_FAILURES+=("$f: путь выходит за пределы установки") ;;
+            esac
+            [ -f "$TMPDIR_UPDATE/files/$f" ] || STRICT_FAILURES+=("$f: отсутствует в загруженном плане доставки")
+        done
+        if [ "${#STRICT_FAILURES[@]}" -gt 0 ]; then
+            echo ""
+            echo "🔴 --dry-run-strict: план доставки не прошёл структурную проверку:"
+            for reason in "${STRICT_FAILURES[@]}"; do
+                echo "  - $reason"
+            done
+            print_check_verdict "нельзя ставить"
+            echo "Причина: план доставки не прошёл структурную проверку (список выше)."
+            exit "$EXIT_RUNTIME"
+        fi
+        echo "--dry-run-strict: план доставки (${#NEW_FILES[@]} новых + ${#UPDATED_FILES[@]} обновляемых) структурно корректен. Это не гарантирует отсутствие регрессий в поведении после apply."
     fi
-    exit_clean
+    # END-TESTABLE: dry-run-strict-check
+
+    # BEGIN-TESTABLE: changelog-check-preview
+    # WP-529 Phase 220 (pilot's question 2: "what will I get, before installing"): the "Main points of
+    # this update" summary used to be printed only after apply. The release files are already
+    # downloaded to $TMPDIR_UPDATE/files/ (only changed ones are downloaded), so the diff of
+    # the local and new CHANGELOG.md is available here. Print only: the check's exit code
+    # does not depend on this block. The item selection rule (not [optional], an
+    # unmarked line is significant) is the same as in the changelog-diff-disclaimer block
+    # below; when editing one block, check the other.
+    CHANGELOG_NEW_FILE="$TMPDIR_UPDATE/files/CHANGELOG.md"
+    if [ ! -f "$CHANGELOG_NEW_FILE" ]; then
+        echo ""
+        echo "ℹ Сводка «Главное в этом обновлении» недоступна: CHANGELOG.md в этом выпуске не менялся, не входит в план доставки или не скачался (смотрите предупреждения о загрузке выше)."
+    elif [ ! -f "$SCRIPT_DIR/CHANGELOG.md" ]; then
+        # No local CHANGELOG.md (first install): diffing against nothing would list every
+        # item of every past version as "new", which is noise, not a summary.
+        echo ""
+        echo "ℹ Сводка «Главное в этом обновлении» не строится: у вас ещё нет CHANGELOG.md (первая установка), сравнивать не с чем. Полный список изменений - в CHANGELOG.md после установки."
+    else
+        CHANGELOG_OLD_TEXT=""
+        [ -f "$SCRIPT_DIR/CHANGELOG.md" ] && CHANGELOG_OLD_TEXT=$(cat "$SCRIPT_DIR/CHANGELOG.md")
+        CHANGELOG_NEW_TEXT=$(cat "$CHANGELOG_NEW_FILE")
+        PREVIEW_ADDED=$(diff <(printf '%s\n' "$CHANGELOG_OLD_TEXT") <(printf '%s\n' "$CHANGELOG_NEW_TEXT") | grep '^>' | sed 's/^> //') || true
+        PREVIEW_HIGHLIGHTS=$(printf '%s\n' "$PREVIEW_ADDED" | grep '^- ' | grep -v '^- \[optional\]') || true
+        echo ""
+        if [ -n "$PREVIEW_HIGHLIGHTS" ]; then
+            echo "Главное в этом обновлении (то, что вы получите после установки):"
+            # A CHANGELOG item can be a whole paragraph; the board shows the first
+            # sentence, cut at a word boundary after PREVIEW_MAX_CHARS. Full text stays in CHANGELOG.md.
+            PREVIEW_MAX_CHARS=160
+            while IFS= read -r preview_line; do
+                preview_line=${preview_line#- }
+                preview_line=$(printf '%s' "$preview_line" | sed -E 's/^([^.!?]*[.!?])[[:space:]].*$/\1/')
+                if [ "${#preview_line}" -gt "$PREVIEW_MAX_CHARS" ]; then
+                    preview_line=${preview_line:0:$PREVIEW_MAX_CHARS}
+                    preview_line="${preview_line% *}…"
+                fi
+                echo "  + $preview_line"
+            done <<< "$PREVIEW_HIGHLIGHTS"
+        elif [ -n "$PREVIEW_ADDED" ]; then
+            echo "В CHANGELOG.md нового выпуска есть только необязательные пункты ([optional]); значимых изменений нет."
+        else
+            echo "ℹ Сводка «Главное в этом обновлении» недоступна: в CHANGELOG.md нового выпуска нет добавленных пунктов."
+        fi
+    fi
+    # END-TESTABLE: changelog-check-preview
+
+    assert_self_unmutated
+    check_verdict_exit_clean
 fi
 
 # === Step 4: Confirmation ===
@@ -4523,9 +6447,10 @@ if [ "$ROLLBACK_DETECTED" = true ]; then
     if $AUTO_YES; then
         echo "🔴 Остановлено: обнаружен откат на более старый релиз, а --yes запрещает интерактивное подтверждение." >&2
         echo "   Для явного отката запустите без --yes и введите ROLLBACK на запрос подтверждения." >&2
-        echo "   Чтобы получить актуальную main, запустите: IWE_UPDATE_CHANNEL=main bash update.sh" >&2
+        rollback_channel_hint >&2
         exit "$EXIT_USAGE"
     fi
+    refuse_rollback_with_kimi_guards
     echo "🔴 Это ОТКАТ на более старый релиз. Чтобы продолжить, введите ROLLBACK явно."
     read -p "Применить ОТКАТ? (введите ROLLBACK для подтверждения / anything else для отмены) " -r
     echo ""
@@ -4533,6 +6458,8 @@ if [ "$ROLLBACK_DETECTED" = true ]; then
         echo "Отменено."
         exit 0
     fi
+    remember_untouched_governance_hooks
+    queue_rollback_leftovers
 elif [ "$ROLLBACK_UNCERTAIN" = true ]; then
     # issue #863: history could not be verified; require explicit manual approval.
     if $AUTO_YES; then
@@ -4558,13 +6485,166 @@ fi
 # === Step 5: Apply updates ===
 echo ""
 echo "Применяю обновления..."
+require_backup_root_writable
+require_env_before_update
+backup_clone_memory_edits_before_apply || exit "$EXIT_RUNTIME"
 begin_update_transaction
 remember_untouched_memory_before_apply
+
+# WP-529 Phase 220: snapshot of CHANGELOG.md before overwrite — the source for the diff and
+# disclaimer after the apply loops below. We snapshot by file content (not by git tag):
+# the tag of the current revision does not prove which version was installed on the
+# user's side before this run, and may be absent altogether (peer-session
+# 2026-10-22-02-wp529-peer-continue, Codex's proposal accepted over Kimi's git tag).
+CHANGELOG_SNAPSHOT=""
+[ -f "$SCRIPT_DIR/CHANGELOG.md" ] && CHANGELOG_SNAPSHOT=$(cat "$SCRIPT_DIR/CHANGELOG.md")
 
 APPLIED=0
 REMOVED=0
 AUTHOR_SKIPPED=0
 APPLIED_PATHS=()
+
+# --- WP-529 Phase 245 (step 2, wiring): Step 5 writes into the template clone only ---
+# via a frozen plan and the single executor setup/lib/apply-op.sh. All
+# conditions (author_diverged, author_release_regression, skipping update.sh,
+# CLAUDE.md merge outcomes) are resolved when the plan is BUILT — the apply phase has
+# no conditions. The plan is built under a temporary name and frozen with a single mv;
+# after that the executor only reads it. There is one write root — the template clone
+# (SCRIPT_DIR); writes outside it (workspace, memory, .backups — including the move of
+# deprecated) remain direct calls of their own functions, this is the increment boundary.
+UPDATE_PLAN_TMP="$TMPDIR_UPDATE/update-plan.build.$$"
+UPDATE_PLAN_FILE="$TMPDIR_UPDATE/update-plan.tsv"
+UPDATE_PLAN_COUNT=0
+UPDATE_PLAN_MSG=()
+UPDATE_PLAN_MKDIRS="|"
+
+# The executor is delivered by the manifest: in the transition run (the first version with this
+# mechanism) it arrives with the update itself in $TMPDIR_UPDATE/files, afterwards it
+# already lies in the installation. Neither there nor there — the installation is broken, this is not a fallback.
+APPLY_OP_LIB=""
+for _apply_op_candidate in "$TMPDIR_UPDATE/files/setup/lib/apply-op.sh" "$SCRIPT_DIR/setup/lib/apply-op.sh"; do
+    if [ -f "$_apply_op_candidate" ]; then
+        APPLY_OP_LIB="$_apply_op_candidate"
+        break
+    fi
+done
+if [ -z "$APPLY_OP_LIB" ]; then
+    echo "ОШИБКА: исполнитель плана setup/lib/apply-op.sh не найден ни среди скачанных файлов обновления, ни в установке." >&2
+    exit "$EXIT_RUNTIME"
+fi
+# shellcheck source=setup/lib/apply-op.sh
+. "$APPLY_OP_LIB"
+
+# The executor's roots must be canonical directories: the clone may lie
+# behind a link (/tmp -> /private/tmp on macOS), plan paths are built from the physical one.
+UPDATE_CLONE_ROOT=$(cd -P "$SCRIPT_DIR" && pwd -P) || {
+    echo "ОШИБКА: не разрешить физический путь клона шаблона: $SCRIPT_DIR" >&2
+    exit "$EXIT_RUNTIME"
+}
+APPLY_OP_ROOTS=("$UPDATE_CLONE_ROOT")
+
+if ! declare -F update_journal_hook >/dev/null 2>&1; then
+    # update_journal_hook intent|done|skip OP_ID — a stub of the future rollback
+    # journal with a fixed contract: intent is called before the operation's
+    # temporary file is created, done — only after a successful rename, skip —
+    # when the target is already in the "after" state (does not occur at this step: a repeat
+    # run rebuilds the plan from the live tree). A nonzero hook code
+    # stops the run before any mutation of the operation. No journal is kept; with
+    # IWE_UPDATE_JOURNAL_FAKE_LOG each call is written as a line "event op_id"
+    # to that file, and a write failure is read as a refusal of the real journal.
+    update_journal_hook() {
+        [ -n "${IWE_UPDATE_JOURNAL_FAKE_LOG:-}" ] || return 0
+        printf '%s %s\n' "$1" "$2" >> "$IWE_UPDATE_JOURNAL_FAKE_LOG"
+    }
+fi
+
+# update_mode_umask BASE — permissions of the created file: BASE (three octal
+# digits), masked by umask, as cp does for a new file.
+update_mode_umask() {
+    local _um
+    _um=$(umask)
+    printf '%03o\n' "$(( 8#$1 & ~8#$_um ))"
+}
+
+# update_mode_plus_x MODE — MODE with the bits that `chmod +x` would add
+# (a+x, masked by umask).
+update_mode_plus_x() {
+    local _um
+    _um=$(umask)
+    printf '%03o\n' "$(( 8#$1 | ( 8#111 & ~8#$_um ) ))"
+}
+
+# update_dest_mode REL — current permissions of the target in the clone: cp into an existing file
+# preserves its permissions, the executor repeats them on the temporary file.
+# Special bits (setuid/setgid/sticky) are not reproduced: the executor accepts
+# only three octal digits, and a 4-digit target mode must not abort
+# the whole run — we take the three low digits (owner/group/others).
+update_dest_mode() {
+    local _mode
+    _mode=$(apply_op__mode_of "$UPDATE_CLONE_ROOT/$1") || return 1
+    _mode=$(apply_op__norm_mode "$_mode")
+    printf '%s\n' "${_mode:$((${#_mode} - 3))}"
+}
+
+# update_plan_add TYPE REL [ARG [MODE]] — one plan line; REL is relative to the
+# clone, the plan gets an absolute canonical path. A build failure — exit
+# before the first plan write (the installation tree is not yet touched).
+update_plan_add() {
+    apply_op_plan_add "$UPDATE_PLAN_TMP" "$1" "$UPDATE_CLONE_ROOT/$2" "${3:--}" "${4:--}" || {
+        echo "ОШИБКА: не построить операцию плана ($1 $2); прогон остановлен до первой записи." >&2
+        exit "$EXIT_RUNTIME"
+    }
+    UPDATE_PLAN_COUNT=$((UPDATE_PLAN_COUNT + 1))
+}
+
+# update_plan_mkdirs_for REL — explicit mkdir operations for REL's missing parents,
+# deduplicated; there is no `mkdir -p` inside a create operation, each directory is
+# its own operation with its own op_id, the parent before the child.
+update_plan_mkdirs_for() {
+    local _dir _i
+    local _dirs=()
+    _dir=$(dirname "$1")
+    while [ "$_dir" != "." ]; do
+        if [ -d "$UPDATE_CLONE_ROOT/$_dir" ]; then break; fi
+        case "$UPDATE_PLAN_MKDIRS" in
+            *"|$_dir|"*) break ;;
+        esac
+        _dirs+=("$_dir")
+        UPDATE_PLAN_MKDIRS="${UPDATE_PLAN_MKDIRS}${_dir}|"
+        _dir=$(dirname "$_dir")
+    done
+    _i=$((${#_dirs[@]} - 1))
+    while [ "$_i" -ge 0 ]; do
+        update_plan_add mkdir "${_dirs[$_i]}" - "$(update_mode_umask 777)"
+        _i=$((_i - 1))
+    done
+}
+
+# update_plan_add_file REL SRC — write or replace depending on the target;
+# permissions repeat the previous cp semantics (a new file — 666&~umask, an existing one
+# keeps its own), the executability pattern — as in the previous apply loops.
+update_plan_add_file() {
+    local _rel="$1" _src="$2" _mode
+    if [ -e "$UPDATE_CLONE_ROOT/$_rel" ] || [ -L "$UPDATE_CLONE_ROOT/$_rel" ]; then
+        _mode=$(update_dest_mode "$_rel") || {
+            echo "ОШИБКА: не прочитать права цели $_rel; прогон остановлен до первой записи." >&2
+            exit "$EXIT_RUNTIME"
+        }
+        if update_needs_exec_bit "$_rel" "$_src"; then
+            _mode=$(update_mode_plus_x "$_mode")
+        fi
+        update_plan_add replace "$_rel" "$_src" "$_mode"
+    else
+        update_plan_mkdirs_for "$_rel"
+        _mode=$(update_mode_umask 666)
+        if update_needs_exec_bit "$_rel" "$_src"; then
+            _mode=$(update_mode_plus_x "$_mode")
+        fi
+        update_plan_add write "$_rel" "$_src" "$_mode"
+    fi
+}
+
+apply_op_plan_new "$UPDATE_PLAN_TMP"
 
 for f in "${NEW_FILES[@]}"; do
     record_rule_workspace_state "$f"
@@ -4573,24 +6653,18 @@ for f in "${NEW_FILES[@]}"; do
         AUTHOR_SKIPPED=$((AUTHOR_SKIPPED + 1))
         continue
     fi
-    mkdir -p "$SCRIPT_DIR/$(dirname "$f")"
-    cp "$TMPDIR_UPDATE/files/$f" "$SCRIPT_DIR/$f"
+    update_plan_add_file "$f" "$TMPDIR_UPDATE/files/$f"
+    UPDATE_PLAN_MSG[UPDATE_PLAN_COUNT]="  + $f"
     APPLIED_PATHS+=("$f")
-    # Make scripts executable — files arrive via raw `curl -o` (no file-mode
-    # metadata survives), so the +x bit must be reapplied explicitly here.
-    # issue #308: .githooks/* is not cosmetic (git silently skips a non-executable
-    # hook); wp-list.py/check-claude-md-links.py are git-tracked 755 upstream.
-    case "$f" in *.sh|.githooks/*|scripts/wp-list.py|scripts/check-claude-md-links.py) chmod +x "$SCRIPT_DIR/$f" ;; esac
-    echo "  + $f"
     APPLIED=$((APPLIED + 1))
 done
 
 for f in "${UPDATED_FILES[@]}"; do
     record_rule_workspace_state "$f"
-    # issue #238: author_mode-guard ДО всех спецкейсов ниже (CLAUDE.md 3-way merge,
-    # SKILL.md USER-SPACE preserve, generic cp) — иначе несмёрженная авторская правка
-    # в любом из них та же участь, что уже стёрла 66 файлов (86cf080 закрыл только
-    # .claude/*-ветку в repair_pass()/Step 6, не эту, более раннюю точку входа).
+    # issue #238: author_mode guard BEFORE all the special cases below (CLAUDE.md 3-way merge,
+    # SKILL.md USER-SPACE preserve, generic cp) — otherwise an unmerged author edit
+    # in any of them suffers the same fate that already wiped 66 files (86cf080 closed only the
+    # .claude/* branch in repair_pass()/Step 6, not this, earlier entry point).
     if author_diverged "$f"; then
         echo "  ⚠ $f — author_mode: несмёрженные правки, файл не тронут."
         echo "    Сверь: diff \"$TMPDIR_UPDATE/files/$f\" \"$SCRIPT_DIR/$f\""
@@ -4617,13 +6691,29 @@ for f in "${UPDATED_FILES[@]}"; do
         continue
     fi
     APPLIED_PATHS+=("$f")
-    # Special handling for CLAUDE.md: 3-way merge preserving user customizations
+    # Special handling for CLAUDE.md: 3-way merge preserving user customizations.
+    # The merge is computed when the plan is built into staging files under
+    # $TMPDIR_UPDATE; outcomes that write a file become plan operations
+    # from staging, outcome diagnostics are printed right here, the apply phase silently
+    # executes (the line "  ~ ..." — after a successful apply_op).
     if [ "$f" = "CLAUDE.md" ] && [ -f "$SCRIPT_DIR/$f" ]; then
+        CLAUDE_PLAN_COUNT_BEFORE=$UPDATE_PLAN_COUNT
         BASE_FILE="$SCRIPT_DIR/.claude.md.base"
         NEW_FILE="$TMPDIR_UPDATE/files/$f"
         CURRENT_FILE="$SCRIPT_DIR/$f"
 
-        if [ -f "$BASE_FILE" ] && command -v git >/dev/null 2>&1; then
+        if [ -f "$BASE_FILE" ] && [ -s "$CURRENT_FILE" ] && { claude_template_copy_is_delivered "$CURRENT_FILE" \
+                || claude_template_copy_matches_legacy_base "$CURRENT_FILE" "$BASE_FILE"; }; then
+            # setup.sh up to 0.36 wrote this template base from the SUBSTITUTED workspace copy, and
+            # restore_claude_placeholders cannot undo every key (GOVERNANCE_REPO among them): merging
+            # the raw copy against it conflicted on each such line the release changed (0.42 rc.9, row 3).
+            # A copy proven to be the delivered one has nothing to keep, so it is replaced and the base
+            # realigned; a copy vouched for only by HEAD still goes through the merge below.
+            claude_record_delivered "$NEW_FILE"
+            update_plan_add_file "CLAUDE.md" "$NEW_FILE"
+            UPDATE_PLAN_MSG[UPDATE_PLAN_COUNT]="  ~ $f обновлён (копия в каталоге шаблона не правилась, слияние не нужно)"
+            update_plan_add_file ".claude.md.base" "$NEW_FILE"
+        elif [ -f "$BASE_FILE" ] && command -v git >/dev/null 2>&1; then
             # Migrate any legacy substituted base/current to raw placeholders before
             # merging. Both persisted template files remain safe for public forks.
             RAW_BASE_FILE="$TMPDIR_UPDATE/claude-base-raw.md"
@@ -4643,19 +6733,19 @@ for f in "${UPDATED_FILES[@]}"; do
                     echo "  ⚠ $f НЕ тронут — слияние потеряло бы $SILENT_LOSS строк(и) без маркеров конфликта."
                     echo "    Сверьте вручную: diff \"$CURRENT_FILE\" \"$NEW_FILE\""
                 else
-                    cp "$TMPDIR_UPDATE/claude-merged.md" "$CURRENT_FILE"
-                    cp "$NEW_FILE" "$BASE_FILE"
-                    echo "  ~ $f (3-way merge, чисто)"
+                    update_plan_add_file "CLAUDE.md" "$TMPDIR_UPDATE/claude-merged.md"
+                    UPDATE_PLAN_MSG[UPDATE_PLAN_COUNT]="  ~ $f (3-way merge, чисто)"
+                    update_plan_add_file ".claude.md.base" "$NEW_FILE"
                 fi
             else
                 CONFLICT_COUNT=$(grep -c '^<<<<<<<' "$TMPDIR_UPDATE/claude-merged.md" 2>/dev/null || true); CONFLICT_COUNT=${CONFLICT_COUNT:-0}
                 if [ "$CONFLICT_COUNT" -gt 0 ]; then
-                    # Conflicts detected — save merged file with markers
-                    cp "$TMPDIR_UPDATE/claude-merged.md" "$CURRENT_FILE"
-                    cp "$NEW_FILE" "$BASE_FILE"
+                    # Conflicts detected — the plan installs the merged file with markers
+                    update_plan_add_file "CLAUDE.md" "$TMPDIR_UPDATE/claude-merged.md"
+                    UPDATE_PLAN_MSG[UPDATE_PLAN_COUNT]="  ~ $f (3-way merge, $CONFLICT_COUNT конфликтов — разрешите вручную)
+    Конфликты обозначены <<<<<<< / ======= / >>>>>>>"
+                    update_plan_add_file ".claude.md.base" "$NEW_FILE"
                     CLAUDE_CONFLICTS=$((CLAUDE_CONFLICTS + CONFLICT_COUNT))
-                    echo "  ~ $f (3-way merge, $CONFLICT_COUNT конфликтов — разрешите вручную)"
-                    echo "    Конфликты обозначены <<<<<<< / ======= / >>>>>>>"
                 else
                     # Non-zero without a single marker is not a conflict: git did not merge.
                     # This branch used to "treat it as success" and copy the (empty) output
@@ -4669,26 +6759,36 @@ for f in "${UPDATED_FILES[@]}"; do
             # receives one); sync_workspace_claude_md() in Step 6 merges the
             # workspace copy against the workspace base, keeping the pilot's edits.
             # The record first, from the source: nothing can change what it hashes, and an interrupt
-            # after the copy finds the record already in place. cp stays a plain statement: as the left
-            # side of && a failure would not stop the run under set -e and "обновлён" would be a lie.
+            # before the replace finds the record already in place (a record outside the clone
+            # root — a direct call, not a plan operation).
             claude_record_delivered "$NEW_FILE"
-            cp "$NEW_FILE" "$CURRENT_FILE"
-            echo "  ~ $f обновлён (копия в каталоге шаблона совпадает с доставленной ранее или с закоммиченной в клоне; ваша правка, закоммиченная в клоне, остаётся в его истории git)"
+            update_plan_add_file "CLAUDE.md" "$NEW_FILE"
+            UPDATE_PLAN_MSG[UPDATE_PLAN_COUNT]="  ~ $f обновлён (копия в каталоге шаблона совпадает с доставленной ранее или с закоммиченной в клоне; ваша правка, закоммиченная в клоне, остаётся в его истории git)"
         else
             # issue #336: no base file (first migration or lost .claude.md.base) — a
-            # blind `cp $NEW_FILE $CURRENT_FILE` silently discarded any pilot edit to
+            # blind overwrite silently discarded any pilot edit to
             # §8/§9 that wasn't wrapped in explicit <!-- USER-SPACE --> markers (those
             # markers don't exist in the real §8/§9 format). Without a real base there
             # is no safe 3-way merge — leave the pilot's file untouched and surface it
             # the same way an unresolved merge conflict is surfaced, instead of guessing.
             USER_SECTION=$(sed -n '/^<!-- USER-SPACE/,/^<!-- \/USER-SPACE/p' "$CURRENT_FILE")
-            if [ -n "$USER_SECTION" ]; then
-                cp "$NEW_FILE" "$CURRENT_FILE"
-                sed_inplace '/^<!-- USER-SPACE/,/^<!-- \/USER-SPACE/d' "$CURRENT_FILE"
-                echo "" >> "$CURRENT_FILE"
-                echo "$USER_SECTION" >> "$CURRENT_FILE"
-                cp "$NEW_FILE" "$SCRIPT_DIR/.claude.md.base"
-                echo "  ~ $f (USER-SPACE сохранён, базовый файл создан)"
+            if [ -n "$USER_SECTION" ] && ! CLAUDE_BACKUP_DIR=$(claude_backup_before_replace "$CURRENT_FILE"); then
+                # #1004: no backup, no replacement.
+                CLAUDE_BASE_MISSING_FILES+=("$CURRENT_FILE")
+                echo "  ⚠ $f НЕ тронут — не удалось сделать резервную копию перед заменой."
+            elif [ -n "$USER_SECTION" ]; then
+                echo "  ⚠ $f: правки вне блока USER-SPACE будут заменены версией шаблона; резервная копия: $CLAUDE_BACKUP_DIR"
+                # The result (the template version with USER-SPACE restored) is assembled
+                # in staging; the former code edited CURRENT_FILE in place with the same
+                # three steps after cp.
+                CLAUDE_STAGED_FILE="$TMPDIR_UPDATE/claude-userspace-result.md"
+                cp "$NEW_FILE" "$CLAUDE_STAGED_FILE"
+                sed_inplace '/^<!-- USER-SPACE/,/^<!-- \/USER-SPACE/d' "$CLAUDE_STAGED_FILE"
+                echo "" >> "$CLAUDE_STAGED_FILE"
+                printf '%s\n' "$USER_SECTION" >> "$CLAUDE_STAGED_FILE"
+                update_plan_add_file "CLAUDE.md" "$CLAUDE_STAGED_FILE"
+                UPDATE_PLAN_MSG[UPDATE_PLAN_COUNT]="  ~ $f (USER-SPACE сохранён, базовый файл создан)"
+                update_plan_add_file ".claude.md.base" "$NEW_FILE"
             else
                 # issue #541 hvost 2 (Evgenii Red Team v0.38.11): a retry right
                 # after this exact run used to silently "succeed". Writing
@@ -4708,6 +6808,13 @@ for f in "${UPDATED_FILES[@]}"; do
                 fi
             fi
         fi
+        # issue #1493: every "НЕ тронут" outcome above adds no plan operation.
+        # APPLIED_PATHS means "this run wrote the file", so an untouched CLAUDE.md
+        # must leave it, or the install-paths guard reads its old install-time
+        # lines as new additions and aborts the update.
+        if [ "$UPDATE_PLAN_COUNT" -eq "$CLAUDE_PLAN_COUNT_BEFORE" ]; then
+            unset "APPLIED_PATHS[$((${#APPLIED_PATHS[@]} - 1))]"
+        fi
     elif [[ "$f" == .claude/skills/*/SKILL.md ]]; then
         # USER-SPACE preserve for L1 skill spec files (no install_constants in SCRIPT_DIR — already {{KEY}})
         CURR_SKILL_FILE="$SCRIPT_DIR/$f"
@@ -4716,23 +6823,99 @@ for f in "${UPDATED_FILES[@]}"; do
         else
             USER_SECTION=""
         fi
-        cp "$TMPDIR_UPDATE/files/$f" "$SCRIPT_DIR/$f"
         if [ -n "$USER_SECTION" ]; then
-            perl -i -0pe 's/^<!-- USER-SPACE -->.*?^<!-- \/USER-SPACE -->//ms' "$SCRIPT_DIR/$f"
-            perl -i -0pe 's/\n+$/\n/' "$SCRIPT_DIR/$f"
-            printf '\n%s\n' "$USER_SECTION" >> "$SCRIPT_DIR/$f"
-            echo "  ~ $f (USER-SPACE preserved)"
+            # render into staging (the "USER-SPACE is present" condition was decided above, at
+            # build time); the staging name is unique per operation — the plan keeps
+            # the source fingerprint from the moment of freezing.
+            SKILL_STAGED_FILE="$TMPDIR_UPDATE/skill-staged-$UPDATE_PLAN_COUNT.md"
+            render_skill_with_user_section "$TMPDIR_UPDATE/files/$f" "$USER_SECTION" "$SKILL_STAGED_FILE"
+            update_plan_add_file "$f" "$SKILL_STAGED_FILE"
+            UPDATE_PLAN_MSG[UPDATE_PLAN_COUNT]="  ~ $f (блок USER-SPACE перенесён)"
         else
-            echo "  ~ $f"
+            update_plan_add_file "$f" "$TMPDIR_UPDATE/files/$f"
+            UPDATE_PLAN_MSG[UPDATE_PLAN_COUNT]="  ~ $f"
         fi
     else
-        cp "$TMPDIR_UPDATE/files/$f" "$SCRIPT_DIR/$f"
-        # issue #308: same +x reapply as the NEW_FILES loop above (curl fetch drops file mode).
-        case "$f" in *.sh|.githooks/*|scripts/wp-list.py|scripts/check-claude-md-links.py) chmod +x "$SCRIPT_DIR/$f" ;; esac
-        echo "  ~ $f"
+        update_plan_add_file "$f" "$TMPDIR_UPDATE/files/$f"
+        UPDATE_PLAN_MSG[UPDATE_PLAN_COUNT]="  ~ $f"
     fi
     APPLIED=$((APPLIED + 1))
 done
+
+# Plan freeze: rename to the final name once, afterwards read-only.
+mv "$UPDATE_PLAN_TMP" "$UPDATE_PLAN_FILE"
+
+# Execution: the order (strictly consecutive from 1) and the preconditions of each operation
+# are checked by the executor; the lines "  + f "/"  ~ f " are printed only after a
+# successful apply_op so the output does not lie on a stop. The first error of any
+# operation stops the whole run, the plan's tail is not applied; a repeated
+# run will rebuild the plan from the live tree.
+apply_op_begin "$UPDATE_PLAN_FILE" || {
+    echo "ОШИБКА: замороженный план обновления не прошёл проверку перед записью; дерево установки не тронуто." >&2
+    exit "$EXIT_RUNTIME"
+}
+_update_plan_id=1
+while [ "$_update_plan_id" -le "$APPLY_OP_TOTAL" ]; do
+    update_journal_hook intent "$_update_plan_id" || {
+        echo "ОШИБКА: журнальный хук отклонил операцию $_update_plan_id; прогон остановлен до записи этой операции." >&2
+        exit "$EXIT_RUNTIME"
+    }
+    if apply_op "$_update_plan_id"; then
+        update_journal_hook "done" "$_update_plan_id" || {
+            echo "ОШИБКА: журнальный хук не подтвердил операцию $_update_plan_id; прогон остановлен." >&2
+            exit "$EXIT_RUNTIME"
+        }
+        if [ -n "${UPDATE_PLAN_MSG[$_update_plan_id]:-}" ]; then
+            echo "${UPDATE_PLAN_MSG[$_update_plan_id]}"
+        fi
+    else
+        echo "ОШИБКА: применение обновления остановлено на операции $_update_plan_id из $APPLY_OP_TOTAL; хвост плана не применялся, маркер .update-incomplete сохранён." >&2
+        exit "$EXIT_RUNTIME"
+    fi
+    _update_plan_id=$((_update_plan_id + 1))
+done
+apply_op_end
+
+# BEGIN-TESTABLE: changelog-diff-disclaimer
+# WP-529 Phase 220: CHANGELOG.md diff and disclaimer — only if the content really
+# changed (not on every run). The decision was recorded by peer-session
+# 2026-10-22-02-wp529-peer-continue + the continuation 2026-10-22-04: --check/--dry-run
+# does not guarantee the absence of regressions after the real update — an honest
+# warning here closes only "didn't know what changed", not the regression risk
+# itself (that is closed by --dry-run-strict above).
+if [ -n "$CHANGELOG_SNAPSHOT" ] && [ ! -f "$SCRIPT_DIR/CHANGELOG.md" ]; then
+    # Cold-review (2026-10-22): existed before apply, gone after (removal,
+    # not UPDATED_FILES) — a rare path (CHANGELOG.md is currently in no removal
+    # list), but the diff without this branch would have been silently skipped, although the content
+    # changed substantively (to "absent").
+    echo ""
+    echo "⚠ CHANGELOG.md был удалён этим обновлением (ранее присутствовал)."
+elif [ -f "$SCRIPT_DIR/CHANGELOG.md" ]; then
+    CHANGELOG_AFTER=$(cat "$SCRIPT_DIR/CHANGELOG.md")
+    if [ "$CHANGELOG_AFTER" != "$CHANGELOG_SNAPSHOT" ]; then
+        # WP-529 Phase 220 continuation (2026-10-22, "the why layer"): highlight significant
+        # items (not [optional]) ahead of the full diff — reuses the already
+        # existing Changelog-Tag classification (CLAUDE.md: security/
+        # migration/behavior/optional), does not introduce a new layer of entry authorship.
+        # An unmarked line is also considered significant (CLAUDE.md:
+        # "absence of a tag does not mean safe").
+        ADDED_LINES=$(diff <(printf '%s\n' "$CHANGELOG_SNAPSHOT") <(printf '%s\n' "$CHANGELOG_AFTER") | grep '^>' | sed 's/^> //')
+        HIGHLIGHTS=$(printf '%s\n' "$ADDED_LINES" | grep '^- ' | grep -v '^- \[optional\]') || true
+        if [ -n "$HIGHLIGHTS" ]; then
+            echo ""
+            echo "Главное в этом обновлении:"
+            printf '%s\n' "$HIGHLIGHTS" | sed 's/^/  + /'
+        fi
+        echo ""
+        echo "Изменения в CHANGELOG.md:"
+        # [ -n ] before printing — otherwise an empty $ADDED_LINES (the diff only removed,
+        # added nothing) prints one stray line "  + " (cold-review).
+        [ -n "$ADDED_LINES" ] && printf '%s\n' "$ADDED_LINES" | sed 's/^/  + /'
+        echo ""
+        echo "⚠ Чистый --check/--dry-run не гарантирует отсутствие регрессий после этого обновления — он проверяет совпадение файлов, не поведение. Для структурной проверки плана доставки используйте --dry-run-strict."
+    fi
+fi
+# END-TESTABLE: changelog-diff-disclaimer
 
 # issue #229: hard-require frontmatter.sh now — NEW_FILES/UPDATED_FILES above have
 # just delivered it to disk if this is the first run after upgrading from a
@@ -4747,17 +6930,7 @@ source "$SCRIPT_DIR/.claude/lib/frontmatter.sh" || {
 
 # Detect pre-existing nested conflict markers before we propagate merged files.
 # This prevents stacking new 3-way merges on top of unresolved ones (issue #31).
-conflict_marker_files=()
-for cf in "$SCRIPT_DIR/CLAUDE.md" "$WORKSPACE_DIR/CLAUDE.md"; do
-    [ -f "$cf" ] && grep -q '^<<<<<<<' "$cf" && conflict_marker_files+=("$cf")
-done
-if [ "${#conflict_marker_files[@]}" -gt 0 ]; then
-    echo ""
-    echo "ОШИБКА: обнаружены неразрешённые конфликты слияния (вложенные маркеры):"
-    for cf in "${conflict_marker_files[@]}"; do echo "  - $cf"; done
-    echo "  Разрешите их вручную и перезапустите update.sh."
-    exit "$EXIT_CONFLICT"
-fi
+claude_nested_markers_gate
 
 # CLAUDE.md conflict (issue #226): warn and remember, but keep going — propagation
 # and commit of everything else must not be blocked by one unresolved merge.
@@ -4770,28 +6943,188 @@ if [ "$CLAUDE_CONFLICTS" -gt 0 ]; then
     CLAUDE_CONFLICT_FILES+=("$SCRIPT_DIR/CLAUDE.md")
 fi
 
-# Remove deprecated files
+# Deprecated files are never deleted outright (issue #1010 F9 follow-up): each
+# one is MOVED into a per-run backup directory, so a file the manifest wrongly
+# retired, or a local edit to it, can be restored by hand. Layout of one run:
+#   $WORKSPACE_DIR/.backups/deprecated/<UTC timestamp>-<pid>/
+#     template/<rel>             the file from SCRIPT_DIR (local template clone)
+#     workspace/<rel>            its propagated copy under $WORKSPACE_DIR/.claude/
+#     memory/<rel without memory/>  its copy in the Claude memory dir
+# Old run directories are deliberately never rotated: a backup that update.sh
+# deletes on its own would defeat the purpose of keeping it.
+DEPRECATED_BACKUP_DIR="$WORKSPACE_DIR/.backups/deprecated/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+
+# physical_dir DIR — print DIR with every symlink resolved; fails if DIR is missing.
+physical_dir() {
+    (cd -P "$1" 2>/dev/null && pwd -P)
+}
+
+# move_deprecated_to_backup ROOT REL KIND DISPLAY — move ROOT/REL to
+# $DEPRECATED_BACKUP_DIR/KIND/REL and print one line naming DISPLAY. Returns 1 and
+# leaves the file in place (with a warning) when the move is not provably safe or
+# fails; never aborts the run.
+# Symlinks: the LINK itself is moved, never its target. The old code rm'ed the
+# link (target untouched); moving it is the reversible equivalent and still reads
+# or writes nothing outside ROOT. What must resolve inside ROOT is the directory
+# that holds the entry — a symlinked parent directory would move a file that
+# lives outside ROOT, so that case is refused.
+move_deprecated_to_backup() {
+    local root="$1" rel="$2" kind="$3" display="$4"
+    local src="$root/$rel" dest="$DEPRECATED_BACKUP_DIR/$kind/$rel"
+    local root_real parent_real dest_parent_real
+    case "/$rel/" in
+        //|*/../*|*/./*|*//*)
+            echo "  ⚠ $display: недопустимый путь в манифесте, файл оставлен на месте." >&2
+            return 1 ;;
+    esac
+    root_real=$(physical_dir "$root") && parent_real=$(physical_dir "$(dirname "$src")") || {
+        echo "  ⚠ $display: каталог файла недоступен, файл оставлен на месте." >&2
+        return 1
+    }
+    case "$parent_real/" in
+        "$root_real"/*) ;;
+        *)
+            echo "  ⚠ $display: каталог файла ведёт за пределы $root (символическая ссылка), файл оставлен на месте." >&2
+            return 1 ;;
+    esac
+    if [ -L "$WORKSPACE_DIR/.backups" ] || [ -L "$WORKSPACE_DIR/.backups/deprecated" ]; then
+        echo "  ⚠ $display: каталог резервных копий .backups — символическая ссылка, файл оставлен на месте." >&2
+        return 1
+    fi
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        echo "  ⚠ $display: в резервной копии уже есть $dest, не перезаписываю — файл оставлен на месте." >&2
+        return 1
+    fi
+    if ! mkdir -p "$(dirname "$dest")" 2>/dev/null \
+       || ! dest_parent_real=$(physical_dir "$(dirname "$dest")"); then
+        echo "  ⚠ $display: не удалось создать каталог резервной копии $(dirname "$dest"), файл оставлен на месте." >&2
+        return 1
+    fi
+    case "$dest_parent_real/" in
+        "$(physical_dir "$DEPRECATED_BACKUP_DIR")"/*) ;;
+        *)
+            echo "  ⚠ $display: каталог резервной копии ведёт за пределы $DEPRECATED_BACKUP_DIR, файл оставлен на месте." >&2
+            return 1 ;;
+    esac
+    if ! mv -- "$src" "$dest" 2>/dev/null; then
+        echo "  ⚠ $display: не удалось перенести в резервную копию $DEPRECATED_BACKUP_DIR, файл оставлен на месте." >&2
+        return 1
+    fi
+    # Template files head the list; their propagated copies are indented below.
+    local indent="  "
+    [ "$kind" = template ] || indent="    "
+    echo "${indent}- $display (устарел, перенесён в резервную копию: $DEPRECATED_BACKUP_DIR)"
+}
+
+# retired_template_copy REL — the template's own copy of a retired file: still in the template
+# clone (a path its git keeps) or already moved into this run's backup.
+retired_template_copy() {
+    if [ -f "$SCRIPT_DIR/$1" ]; then
+        printf '%s\n' "$SCRIPT_DIR/$1"
+    else
+        printf '%s\n' "$DEPRECATED_BACKUP_DIR/template/$1"
+    fi
+}
+
+# prepare_retired_codex_hooks — WP-529, 0.43 early checks (finding B): a confirmed rollback to a
+# release without .codex/hooks.json moved the whole workspace file away, the user's own Codex hooks
+# with it. Keeping it whole is no answer: the platform adapter leaves too, and a platform line whose
+# adapter is missing denies every Codex action. Before anything moves (the merge script itself may be
+# retired in the same run), split off the user's own entries (codex-hooks-merge.py --own-only);
+# restore_own_codex_hooks writes them back after the whole file went to the backup.
+prepare_retired_codex_hooks() {
+    local f=.codex/hooks.json merger="$SCRIPT_DIR/.claude/scripts/codex-hooks-merge.py" queued=false q
+    CODEX_HOOKS_OWN_ONLY="" CODEX_HOOKS_OWN_REPORT=""
+    for q in ${DEPRECATED_FOUND[@]+"${DEPRECATED_FOUND[@]}"} ${DEPRECATED_TRACKED_KEPT[@]+"${DEPRECATED_TRACKED_KEPT[@]}"}; do
+        [ "$q" = "$f" ] && queued=true
+    done
+    $queued && [ -f "$WORKSPACE_DIR/$f" ] && [ ! -L "$WORKSPACE_DIR/$f" ] && [ -f "$SCRIPT_DIR/$f" ] || return 0
+    if ! py_available || [ ! -f "$merger" ]; then
+        echo "  ⚠ $f — ваши записи не отделить от записей платформы: нет python3 или $merger; файл целиком уйдёт в резервную копию."
+        return 0
+    fi
+    if CODEX_HOOKS_OWN_REPORT=$("$PY_BIN" "$merger" --own-only "$SCRIPT_DIR/$f" "$WORKSPACE_DIR/$f" \
+            "$TMPDIR_UPDATE/codex-hooks.own.json" 2>"$TMPDIR_UPDATE/codex-hooks-own.err"); then
+        CODEX_HOOKS_OWN_ONLY="$TMPDIR_UPDATE/codex-hooks.own.json"
+    else
+        echo "  ⚠ $f — ваши записи не отделить от записей платформы ($(head -1 "$TMPDIR_UPDATE/codex-hooks-own.err")); файл целиком уйдёт в резервную копию."
+    fi
+}
+
+# restore_own_codex_hooks — after the workspace .codex/hooks.json went to the backup, put back a file
+# of the user's own entries alone (prepared by prepare_retired_codex_hooks) and name what was dropped.
+restore_own_codex_hooks() {
+    local dst="$WORKSPACE_DIR/.codex/hooks.json" full="$DEPRECATED_BACKUP_DIR/workspace/.codex/hooks.json" kept removed
+    [ -n "${CODEX_HOOKS_OWN_ONLY:-}" ] || return 0
+    kept=$(codex_hooks_merge_entries kept "$CODEX_HOOKS_OWN_REPORT")
+    removed=$(codex_hooks_merge_entries removed "$CODEX_HOOKS_OWN_REPORT")
+    if [ -n "$kept" ]; then
+        # cp -p of the full copy first: the new file keeps the user's mode (the merge writes 0600).
+        if [ ! -e "$dst" ] && cp -p "$full" "$dst" && cat "$CODEX_HOOKS_OWN_ONLY" > "$dst"; then
+            echo "    ✓ $dst — оставлены только ваши записи ($kept); записи платформы ушли вместе с её переходником .codex/hooks/guard_adapter.py, полный прежний файл: $full"
+        else
+            echo "    ⚠ $dst — ваши записи не вернулись на место; они в полном прежнем файле: $full"
+        fi
+    fi
+    if [ -n "$removed" ]; then
+        echo "    ⚠ $dst — убраны ваши записи, которые вызывают переходник платформы: без него они запрещали бы каждое действие Codex ($removed); они в полном прежнем файле: $full"
+    fi
+}
+
+# keep_own_codex_config REL — true (and says so) when REL is .codex/config.toml that differs from the
+# template's own copy: the project config of Codex is the user's (model, MCP servers, sandbox), an
+# update never replaces it (copy_platform_file_preserving_user_space), and a retirement of the file in
+# the template (a confirmed rollback, 0.43 early checks, finding B) does not take it away either.
+keep_own_codex_config() {
+    local f="$1" dst="$WORKSPACE_DIR/$1"
+    [ "$f" = .codex/config.toml ] && [ -f "$dst" ] && [ ! -L "$dst" ] || return 1
+    cmp -s "$(retired_template_copy "$f")" "$dst" && return 1
+    echo "    ○ $dst — ваши настройки Codex оставлены на месте: файл отличается от версии шаблона."
+}
+
+# remove_propagated_copies REL — move away the copies of a deprecated template
+# file that update.sh propagated out of SCRIPT_DIR: workspace .claude/ (L1 files), .codex/
+# and the Claude memory dir (relative path from memory/, not basename,
+# symmetric with repair_pass() delivery, issue #287).
+remove_propagated_copies() {
+    local f="$1" mem_rel
+    case "$f" in .claude/*|.codex/*)
+        if { [ -f "$WORKSPACE_DIR/$f" ] || [ -L "$WORKSPACE_DIR/$f" ]; } && ! keep_own_codex_config "$f"; then
+            if move_deprecated_to_backup "$WORKSPACE_DIR" "$f" workspace "$WORKSPACE_DIR/$f" \
+                    && [ "$f" = .codex/hooks.json ]; then
+                restore_own_codex_hooks
+            fi
+        fi
+        ;;
+    esac
+    case "$f" in memory/*.md|memory/*.yaml|memory/*.yml)
+        mem_rel="${f#memory/}"
+        if [ -n "${CLAUDE_MEMORY_DIR:-}" ] && \
+           { [ -f "$CLAUDE_MEMORY_DIR/$mem_rel" ] || [ -L "$CLAUDE_MEMORY_DIR/$mem_rel" ]; }; then
+            move_deprecated_to_backup "$CLAUDE_MEMORY_DIR" "$mem_rel" memory "$CLAUDE_MEMORY_DIR/$mem_rel" || true
+        fi
+        ;;
+    esac
+    return 0
+}
+
+# Move deprecated files into the run's backup directory
+prepare_retired_codex_hooks
 for i in "${!DEPRECATED_FOUND[@]}"; do
     f="${DEPRECATED_FOUND[$i]}"
     fpath="$SCRIPT_DIR/$f"
-    if [ -f "$fpath" ]; then
-        rm "$fpath"
-        echo "  - $f (удалён: устарел)"
-        REMOVED=$((REMOVED + 1))
-        # Also remove from workspace .claude/ (propagated L1 files)
-        case "$f" in .claude/*)
-            ws_path="$WORKSPACE_DIR/$f"
-            [ -f "$ws_path" ] && rm "$ws_path" && echo "    (также из workspace)"
-            ;;
-        esac
-        # Also remove from Claude memory dir (memory/* files) — relative path from
-        # memory/ (not basename), symmetric with repair_pass() delivery (issue #287).
-        case "$f" in memory/*.md|memory/*.yaml|memory/*.yml)
-            mem_path="$CLAUDE_MEMORY_DIR/${f#memory/}"
-            [ -f "$mem_path" ] && rm "$mem_path" && echo "    (также из memory/)"
-            ;;
-        esac
+    if [ -f "$fpath" ] || [ -L "$fpath" ]; then
+        if move_deprecated_to_backup "$SCRIPT_DIR" "$f" template "$f"; then
+            REMOVED=$((REMOVED + 1))
+            remove_propagated_copies "$f"
+        fi
     fi
+done
+# issue #1010 F9: the template clone keeps a git-tracked deprecated file, but
+# its propagated copies are not part of that checkout and still go — otherwise
+# a deprecated skill/hook/rule stayed active in the workspace forever.
+for f in ${DEPRECATED_TRACKED_KEPT[@]+"${DEPRECATED_TRACKED_KEPT[@]}"}; do
+    remove_propagated_copies "$f"
 done
 # Clean up empty deprecated directories
 for i in "${!DEPRECATED_FOUND[@]}"; do
@@ -4802,11 +7135,23 @@ for i in "${!DEPRECATED_FOUND[@]}"; do
 done
 
 # === Step 5b: Re-substitute placeholders + ensure .exocortex.env in workspace ===
-# WP-273 Этап 2: substituted-файлы живут в $WORKSPACE_DIR/.iwe-runtime/, не в FMT.
-# Substitution в FMT-файлах больше НЕ выполняется. CLAUDE.md substitute отдельно (3-way merge).
-# Поиск .exocortex.env: workspace (Variant F) → FMT (legacy ≤0.28.x).
+# WP-273 Stage 2: substituted files live in $WORKSPACE_DIR/.iwe-runtime/, not in FMT.
+# Substitution in FMT files is no longer performed. CLAUDE.md is substituted separately (3-way merge).
+# Locating .exocortex.env: workspace (Variant F) → FMT (legacy ≤0.28.x).
 echo ""
 echo "Подстановка переменных..."
+
+# Recheck the path just before Step 5b writes to it. A file switched to a
+# symlink/non-file after the early preflight must not be edited through here.
+if [ -L "$WORKSPACE_DIR/.exocortex.env" ] || \
+   { [ -e "$WORKSPACE_DIR/.exocortex.env" ] && [ ! -f "$WORKSPACE_DIR/.exocortex.env" ]; }; then
+    echo "ОШИБКА: .exocortex.env больше не является обычным файлом; маркер .update-incomplete сохранён." >&2
+    exit "$EXIT_RUNTIME"
+fi
+if [ ! -f "$WORKSPACE_DIR/.exocortex.env" ] && [ -L "$SCRIPT_DIR/.exocortex.env" ]; then
+    echo "ОШИБКА: legacy .exocortex.env является символической ссылкой; маркер .update-incomplete сохранён." >&2
+    exit "$EXIT_RUNTIME"
+fi
 
 if [ -f "$WORKSPACE_DIR/.exocortex.env" ]; then
     ENV_FILE="$WORKSPACE_DIR/.exocortex.env"
@@ -4814,7 +7159,7 @@ elif [ -f "$SCRIPT_DIR/.exocortex.env" ]; then
     ENV_FILE="$SCRIPT_DIR/.exocortex.env"
     echo "  ⚠ .exocortex.env найден в FMT (legacy). Будет мигрирован в \$WORKSPACE_DIR/ при первом setup ≥0.7.0."
 else
-    ENV_FILE="$WORKSPACE_DIR/.exocortex.env"  # для дальнейшего автогенерирования (миграция С5)
+    ENV_FILE="$WORKSPACE_DIR/.exocortex.env"  # for further auto-generation (migration C5)
 fi
 
 if [ -f "$ENV_FILE" ]; then
@@ -4833,29 +7178,29 @@ if [ -f "$ENV_FILE" ]; then
             value="${line#*=}"
             # Trim whitespace from key
             key=$(echo "$key" | tr -d '[:space:]')
-            # issue #316-fix2: см. тот же комментарий в substitute_claude_placeholders() —
-            # non-source парсер, кавычки из процитированных (#223) значений остаются
-            # буквально в строке и ломают DETECT_WS/[ -d ... ] ниже без снятия.
+            # issue #316-fix2: see the same comment in substitute_claude_placeholders() —
+            # non-source parser, quotes from quoted (#223) values remain
+            # literally in the line and break DETECT_WS/[ -d ... ] below unless stripped.
             value=$(echo "$value" | tr -d '"' | tr -d "'")
             [ -z "$key" ] && continue
             # Export for use below (secrets: L4_DATABASE_URL etc. are loaded but not substituted into files)
             declare "ENV_$key=$value"
         done < "$ENV_FILE"
 
-        # WP-273 Этап 2: substitution в FMT-файлах больше НЕ выполняется.
-        # Substituted значения генерируются build-runtime.sh в .iwe-runtime/ (Step 6d ниже, ПЕРЕД roles reinstall).
-        # Это закрывает R4.6 (self-heal): build-runtime идемпотентен, повторный запуск
-        # update.sh пересоздаёт runtime даже если предыдущий прервался.
-        :  # placeholder substitution NO-OP в FMT
+        # WP-273 Stage 2: substitution in FMT files is no longer performed.
+        # Substituted values are generated by build-runtime.sh in .iwe-runtime/ (Step 6d below, BEFORE roles reinstall).
+        # This closes R4.6 (self-heal): build-runtime is idempotent, re-running
+        # update.sh recreates the runtime even if the previous one was interrupted.
+        :  # placeholder substitution NO-OP in FMT
 
         # === Preserve secrets: L4_BACKEND, L4_DATABASE_URL ===
         # These are NOT substituted into template files.
         # If they exist in .exocortex.env, they must NOT be overwritten by update.sh.
 
         # === Auto-add GOVERNANCE_REPO + IWE_TEMPLATE to legacy .exocortex.env (0.28.5+) ===
-        # Если .exocortex.env создан до 0.28.5 — этих ключей нет; дописать.
+        # If .exocortex.env was created before 0.28.5, these keys are absent; append them.
         if ! grep -q '^GOVERNANCE_REPO=' "$ENV_FILE" 2>/dev/null; then
-            # Resolve workspace: ENV_WORKSPACE_DIR (если есть) → fallback dirname $SCRIPT_DIR
+            # Resolve workspace: ENV_WORKSPACE_DIR (if present) → fallback dirname $SCRIPT_DIR
             DETECT_WS="${ENV_WORKSPACE_DIR:-$(dirname "$SCRIPT_DIR")}"
             DETECTED_GOV=""
             if [ -d "${DETECT_WS}/${IWE_GOVERNANCE_REPO:-DS-strategy}" ]; then
@@ -4891,7 +7236,7 @@ if [ -f "$ENV_FILE" ]; then
             ENV_IWE_SCRIPTS="$SCRIPT_DIR/scripts"
         fi
 
-        # === WP-273 Этап 2: IWE_RUNTIME для Generated runtime architecture (F) ===
+        # === WP-273 Stage 2: IWE_RUNTIME for Generated runtime architecture (F) ===
         if ! grep -q '^IWE_RUNTIME=' "$ENV_FILE" 2>/dev/null; then
             DETECT_WS_RT="${ENV_WORKSPACE_DIR:-$WORKSPACE_DIR}"
             echo "IWE_RUNTIME=\"$DETECT_WS_RT/.iwe-runtime\"" >> "$ENV_FILE"
@@ -4899,7 +7244,7 @@ if [ -f "$ENV_FILE" ]; then
             ENV_IWE_RUNTIME="$DETECT_WS_RT/.iwe-runtime"
         fi
 
-        # WP-5 Ф43: launchd does not reliably export USER/LOGNAME.  Keep the
+        # WP-5 Phase 43: launchd does not reliably export USER/LOGNAME.  Keep the
         # Unix login name as explicit runtime input so generated plist files
         # never infer it from their own minimal environment.
         if ! grep -q '^USER_NAME=' "$ENV_FILE" 2>/dev/null; then
@@ -4913,17 +7258,17 @@ if [ -f "$ENV_FILE" ]; then
         fi
 
         # === Re-quote unquoted values in existing .exocortex.env (issue #781) ===
-        # #223/#316 приучили setup.sh/update.sh писать значения в кавычках, но
-        # ни один путь не чинил уже существующий файл, созданный до фикса —
-        # `TIMEZONE_DESC=4:00 UTC` без кавычек ломает любой `source
-        # .exocortex.env` (bash трактует хвост после пробела как команду,
-        # `UTC: command not found`, rc 127). Чиним только значения, где
-        # реально нет пробела в написанном виде разбор строкой (line-parser
-        # выше) уже подтвердил валидный KEY — просто дописываем кавычки туда,
-        # где их ещё нет. Список расширен ревью после первого фикса (#786):
-        # GOVERNANCE_REPO/IWE_TEMPLATE/IWE_SCRIPTS/IWE_RUNTIME писались этим
-        # же update.sh без кавычек чуть ниже по файлу (миграции 0.28.5/WP-273/
-        # WP-529) — тот же класс дефекта на путях с пробелом.
+        # #223/#316 taught setup.sh/update.sh to write values in quotes, but
+        # no path fixed an existing file created before the fix —
+        # `TIMEZONE_DESC=4:00 UTC` without quotes breaks any `source
+        # .exocortex.env` (bash treats the tail after the space as a command,
+        # `UTC: command not found`, rc 127). We fix only values where
+        # there is really no space in the written form, the line-by-line parse (line-parser
+        # above) has already confirmed a valid KEY — we just append quotes where
+        # they are not yet present. The list was extended by review after the first fix (#786):
+        # GOVERNANCE_REPO/IWE_TEMPLATE/IWE_SCRIPTS/IWE_RUNTIME were written by this
+        # same update.sh without quotes a bit lower in the file (migrations 0.28.5/WP-273/
+        # WP-529) — the same class of defect on paths containing spaces.
         for _key in TIMEZONE_DESC GITHUB_USER WORKSPACE_DIR CLAUDE_PATH \
                     CLAUDE_PROJECT_SLUG HOME_DIR USER_NAME \
                     GOVERNANCE_REPO IWE_TEMPLATE IWE_SCRIPTS IWE_RUNTIME; do
@@ -4931,7 +7276,7 @@ if [ -f "$ENV_FILE" ]; then
             [ -z "$_raw_line" ] && continue
             _raw_value="${_raw_line#*=}"
             case "$_raw_value" in
-                \"*\"|\'*\') continue ;;  # уже в двойных или одинарных кавычках
+                \"*\"|\'*\') continue ;;  # already in double or single quotes
                 *[[:space:]]*)
                     _quoted=$(sed_escape_replacement "$_raw_value")
                     sed_inplace "s|^${_key}=.*|${_key}=\"${_quoted}\"|" "$ENV_FILE"
@@ -4940,9 +7285,9 @@ if [ -f "$ENV_FILE" ]; then
             esac
         done
 
-        # === Migrate .exocortex.env from FMT to workspace (WP-273 Этап 2) ===
-        # Если .exocortex.env живёт в FMT (legacy ≤0.28.x), копируем в workspace.
-        # FMT остаётся read-only. Workspace = source-of-truth user state.
+        # === Migrate .exocortex.env from FMT to workspace (WP-273 Stage 2) ===
+        # If .exocortex.env lives in FMT (legacy ≤0.28.x), copy it to the workspace.
+        # FMT stays read-only. Workspace = source-of-truth user state.
         if [ "$ENV_FILE" = "$SCRIPT_DIR/.exocortex.env" ] && [ ! -f "$WORKSPACE_DIR/.exocortex.env" ]; then
             cp "$ENV_FILE" "$WORKSPACE_DIR/.exocortex.env"
             chmod 600 "$WORKSPACE_DIR/.exocortex.env"
@@ -4950,7 +7295,7 @@ if [ -f "$ENV_FILE" ]; then
             echo "    Старая копия в FMT остаётся для backward compat; уберите вручную после проверки."
         fi
 
-        # === Migrate ~/.iwe-env if present (Ф8 migration scenario) ===
+        # === Migrate ~/.iwe-env if present (Phase 8 migration scenario) ===
         IWE_ENV_GLOBAL="$HOME/.iwe-env"
         if [ -f "$IWE_ENV_GLOBAL" ]; then
             MIGRATED_KEYS=0
@@ -4975,61 +7320,30 @@ if [ -f "$ENV_FILE" ]; then
         fi
     fi
 else
-    # No .exocortex.env — try to detect and generate (migration scenario С5)
-    echo "  ⚠ .exocortex.env не найден (установка до Ф0.5?)."
-    echo "  Попытка восстановления конфигурации..."
-
-    DETECTED_WORKSPACE="$WORKSPACE_DIR"
-    DETECTED_REPO="$(basename "$SCRIPT_DIR")"
-
-    # issue #316: значения ВСЕГДА в кавычках — тот же паттерн, что setup.sh
-    # применил для #223. Непроцитированное значение с пробелом (напр.
-    # TIMEZONE_DESC=4:00 UTC) ломает sourcing ('UTC: command not found').
-    cat > "$ENV_FILE" <<ENVEOF
-# Exocortex configuration (auto-detected by update.sh — verify and fix values)
-# SECURITY: chmod 600. Listed in .gitignore. Do NOT commit this file.
-GITHUB_USER="your-username"
-WORKSPACE_DIR="$DETECTED_WORKSPACE"
-CLAUDE_PATH="$(command -v claude 2>/dev/null || echo 'claude')"
-CLAUDE_PROJECT_SLUG="$(iwe_claude_project_slug "$DETECTED_WORKSPACE")"
-TIMEZONE_HOUR="4"
-TIMEZONE_DESC="4:00 (местное время)"
-HOME_DIR="$HOME"
-
-# === Knowledge Gateway (T3+) — fill in if using personal Pack index ===
-L4_BACKEND=
-L4_DATABASE_URL=
-ENVEOF
-    chmod 600 "$ENV_FILE"
-    echo "  Конфигурация восстановлена в $ENV_FILE"
-    echo "  ⚠ ПРОВЕРЬТЕ значения (особенно GITHUB_USER) и перезапустите: bash update.sh"
-
-    # Still substitute what we can (HOME_DIR and WORKSPACE_DIR)
-    for f in "${NEW_FILES[@]}" "${UPDATED_FILES[@]}"; do
-        # issue #505: update.sh CONTAINS {{KEY}} sed templates as its own code —
-        # substituting into it bakes this install's paths into the updater and
-        # permanently desyncs its hash from upstream. Never touch it here.
-        [ "$f" = "update.sh" ] && continue
-        filepath="$SCRIPT_DIR/$f"
-        [ -f "$filepath" ] || continue
-        sed_inplace \
-            -e "s|{{WORKSPACE_DIR}}|$DETECTED_WORKSPACE|g" \
-            -e "s|{{HOME_DIR}}|$HOME|g" \
-            "$filepath" 2>/dev/null || true
-    done
+    # The preflight above covered the normal missing-file case. A file removed
+    # concurrently during apply must fail closed rather than inventing config
+    # after CLAUDE.md and other template files have already been copied.
+    echo "ОШИБКА: .exocortex.env исчез во время обновления; маркер .update-incomplete сохранён." >&2
+    echo "  Восстановите $WORKSPACE_DIR/.exocortex.env и повторите обновление." >&2
+    printf '  Команда: IWE_UPDATE_CHANNEL=%s bash %q --yes\n' \
+        "$UPDATE_CHANNEL" "$SCRIPT_DIR/update.sh" >&2
+    exit "$EXIT_RUNTIME"
 fi
 
-# Check remaining placeholders.
-# WP-273 0.29.4 R6.2 fix: раньше сканировали $SCRIPT_DIR (FMT) — но в FMT
-# плейсхолдеры это by design (clean upstream). Получали навсегда «⚠ 54 файлов
-# содержат незаменённые переменные» у каждого пилота на каждом update.
-# Проверяем теперь .iwe-runtime/ — там их быть не должно после build-runtime.
+# Check only files produced by build-runtime. The directory also preserves
+# session state and isolated worktrees; scanning it recursively reported
+# placeholders in old source copies as defects of the current installation
+# and took minutes on a long-lived workspace (issue #1084).
 RUNTIME_CHECK_DIR="${WORKSPACE_DIR}/.iwe-runtime"
 if [ -d "$RUNTIME_CHECK_DIR" ]; then
-    REMAINING=$(grep -rl '{{[A-Z_]*}}' "$RUNTIME_CHECK_DIR" --include="*.md" --include="*.sh" --include="*.json" --include="*.yaml" --include="*.yml" --include="*.plist" 2>/dev/null | wc -l | tr -d ' ')
-    if [ "$REMAINING" -gt 0 ]; then
-        echo "  ⚠ $REMAINING файлов в .iwe-runtime/ содержат незаменённые переменные."
-        echo "  Проверьте .exocortex.env (значения placeholders) и перезапустите: bash $SCRIPT_DIR/setup/build-runtime.sh"
+    if REMAINING=$(bash "$SCRIPT_DIR/scripts/lib/runtime-placeholder-count.sh" \
+        "$SCRIPT_DIR/.claude/runtime-overlay.yaml" "$RUNTIME_CHECK_DIR"); then
+        if [ "$REMAINING" -gt 0 ]; then
+            echo "  ⚠ $REMAINING собранных runtime-файлов содержат незаменённые переменные."
+            echo "  Проверьте .exocortex.env (значения placeholders) и перезапустите: bash $SCRIPT_DIR/setup/build-runtime.sh"
+        fi
+    else
+        echo "  ⚠ Проверка переменных собранного runtime не завершилась; проверьте runtime-overlay.yaml и повторите build-runtime.sh." >&2
     fi
 fi
 
@@ -5047,16 +7361,16 @@ if [ -d "$CLAUDE_MEMORY_DIR" ]; then
         case "$f" in
             memory/*.md|memory/*.yaml|memory/*.yml)
                 fname=$(basename "$f")
-                # Относительный путь от memory/, не basename — сохраняет вложенность
-                # (memory/reference/agent-core.md), симметрично repair_pass() (issue #287).
+                # Relative path from memory/, not basename — preserves nesting
+                # (memory/reference/agent-core.md), symmetric to repair_pass() (issue #287).
                 dst="$CLAUDE_MEMORY_DIR/${f#memory/}"
                 mkdir -p "$(dirname "$dst")"
                 if [ "$fname" != "MEMORY.md" ]; then
                     if is_personal_config "$fname" && [ -f "$dst" ]; then
                         echo "  ✓ $fname — личный L4-конфиг, не перезаписан"
                     elif is_author_mode && [ -f "$dst" ]; then
-                        # issue #238: тот же класс, что уже закрыт для .claude/*-веток —
-                        # эта ветка тоже слепо копировала SCRIPT_DIR поверх live-копии.
+                        # issue #238: the same class already closed for the .claude/* branches —
+                        # this branch too blindly copied SCRIPT_DIR over the live copy.
                         # An owner: user copy stays out of the author_mode counters
                         # (report_author_user_memory), as before #965/#967.
                         if is_user_owned_memory "$dst"; then
@@ -5082,7 +7396,7 @@ if [ -d "$CLAUDE_MEMORY_DIR" ]; then
 fi
 
 # Propagate skills, hooks, rules, lib, config, detectors to workspace if changed.
-# lib/config/detectors — runtime dependencies капчер-шины (capture-bus.sh) и детекторов.
+# lib/config/detectors — runtime dependencies of the capture bus (capture-bus.sh) and the detectors.
 for f in "${NEW_FILES[@]}" "${UPDATED_FILES[@]}"; do
     case "$f" in
         .claude/skills/*/SKILL.md)
@@ -5094,36 +7408,16 @@ for f in "${NEW_FILES[@]}" "${UPDATED_FILES[@]}"; do
                 report_author_skip "$f" "$dst" templated
                 continue
             fi
+            skip_author_readonly_target "$f" "$dst" && continue
             mkdir -p "$(dirname "$dst")"
-            # 1. Extract USER_SECTION from workspace before overwriting
-            if [ -f "$dst" ]; then
-                USER_SECTION=$(sed -n '/^<!-- USER-SPACE -->/,/^<!-- \/USER-SPACE -->/p' "$dst" 2>/dev/null || true)
-            else
-                USER_SECTION=""
-            fi
-            # 2. Extract install_constants values from workspace frontmatter
-            if [ -f "$dst" ]; then
-                IC_BLOCK=$(awk '/^install_constants:/{found=1} found && /^[a-z][^:]+:/ && !/^install_constants:/{exit} found{print}' "$dst" 2>/dev/null || true)
-            else
-                IC_BLOCK=""
-            fi
-            # 3. Copy src (with {{KEY}} placeholders) → dst
-            cp "$src" "$dst"
-            # 4. Substitute install_constants: {{KEY}} → VALUE
-            if [ -n "$IC_BLOCK" ]; then
-                while IFS=': ' read -r key val; do
-                    key="${key#"${key%%[! ]*}"}"
-                    val="${val#"${val%%[! ]*}"}"
-                    [[ "$key" =~ ^[A-Z_]+$ ]] && [ -n "$val" ] || continue
-                    sed_inplace "s|{{${key}}}|${val}|g" "$dst"
-                done <<< "$IC_BLOCK"
-            fi
-            # 5. Reinject USER_SECTION
-            if [ -n "$USER_SECTION" ]; then
-                perl -i -0pe 's/^<!-- USER-SPACE -->.*?^<!-- \/USER-SPACE -->//ms' "$dst"
-                perl -i -0pe 's/\n+$/\n/' "$dst"
-                printf '\n%s\n' "$USER_SECTION" >> "$dst"
-                echo "  ✓ $f → workspace (USER-SPACE preserved)"
+            # issue #1689: edits outside the USER-SPACE block are saved before the overwrite.
+            backup_edited_skill "$f" "$src" "$dst" || continue
+            # The template copy with the workspace's install_constants and USER-SPACE block.
+            SKILL_RENDERED_FILE="$TMPDIR_UPDATE/skill-workspace-render.md"
+            render_workspace_skill "$src" "$dst" "$SKILL_RENDERED_FILE"
+            cp "$SKILL_RENDERED_FILE" "$dst"
+            if [ "$SKILL_RENDER_USER_SPACE" = 1 ]; then
+                echo "  ✓ $f → workspace (блок USER-SPACE перенесён)"
             else
                 echo "  ✓ $f → workspace"
             fi
@@ -5135,13 +7429,16 @@ for f in "${NEW_FILES[@]}" "${UPDATED_FILES[@]}"; do
         # NEW_FILES entry for one silently fell through this loop and never
         # reached disk. None of them carry a USER-SPACE block, so the same
         # helper as the subdir arms is enough.
-        .claude/skills/*|.claude/hooks/*|.claude/rules/*|.claude/rules-lazy/*|.claude/lib/*|.claude/bin/*|.claude/config/*|.claude/detectors/*|.claude/scripts/*|.claude/agents/*|.claude/styles/*|.claude/templates/*|.claude/*.yaml|.claude/*.yml|.claude/*.example)
+        # .codex/* (WP-592 F6): Codex reads its hooks only from the folder it is
+        # started in, so the template's copy one level down never protected anyone.
+        .claude/skills/*|.claude/hooks/*|.claude/rules/*|.claude/rules-lazy/*|.claude/lib/*|.claude/bin/*|.claude/config/*|.claude/detectors/*|.claude/scripts/*|.claude/agents/*|.claude/styles/*|.claude/templates/*|.claude/*.yaml|.claude/*.yml|.claude/*.example|.codex/*)
             src="$SCRIPT_DIR/$f"
             dst="$WORKSPACE_DIR/$f"
             if is_author_mode && [ -f "$dst" ]; then
                 report_author_skip "$f" "$dst"
                 continue
             fi
+            skip_author_readonly_target "$f" "$dst" && continue
             mkdir -p "$(dirname "$dst")"
             if copy_platform_file_preserving_user_space "$src" "$dst" "$f"; then
                 # .claude/bin holds extension-less executables (guarded-rm, issue #940)
@@ -5158,29 +7455,30 @@ for f in "${NEW_FILES[@]}" "${UPDATED_FILES[@]}"; do
                 cp "$SCRIPT_DIR/$f" "$dst"
                 echo "  ✓ $f → workspace (new install)"
             elif [ "$APPLY_SETTINGS_MERGE" = "true" ]; then
-                # Stage B применяется единым блоком ПОСЛЕ propagation-цикла
-                # (apply_settings_merge_if_requested) — здесь только тишина,
-                # чтобы не задваивать вывод для файла, попавшего в UPDATED.
+                # Stage B is applied as a single block AFTER the propagation loop
+                # (apply_settings_merge_if_requested) — only silence here,
+                # so as not to double the output for a file that landed in UPDATED.
                 :
             fi
             ;;
     esac
 done
 
-# Stage B: слияние настроек по явному флагу — вне propagation-цикла, чтобы
-# работать и на повторном прогоне, когда settings.json шаблона уже не в UPDATED.
+# Stage B: settings merge on an explicit flag — outside the propagation loop, so that it
+# also works on a repeated run, when the template's settings.json is no longer in UPDATED.
+enable_additive_settings_merge_on_confirmation
 apply_settings_merge_if_requested
 report_settings_merge_drift
 
-# === Step 5d: Repair-pass для critical runtime files ===
-# Выполняется ПОСЛЕ propagation, чтобы repair не дублировал работу NEW_FILES/UPDATED_FILES.
-# Определение функции — см. repair_pass() перед Step 2 (нужна там же для early-exit ветки).
+# === Step 5d: Repair-pass for critical runtime files ===
+# Runs AFTER propagation so that repair does not duplicate the work of NEW_FILES/UPDATED_FILES.
+# For the function definition see repair_pass() before Step 2 (needed there too for the early-exit branch).
 repair_pass
 
 # === Step 5e: Hot-budget validator (issue #228) ===
-# Политика CLAUDE.md §4: суммарно ≤150 строк в memory/*.md с horizon: hot.
-# Warning-only (не hard-fail) — превышение не должно блокировать доставку остального
-# (тот же принцип, что и CLAUDE.md conflict handling, issue #226).
+# CLAUDE.md §4 policy: at most 150 lines in total across memory/*.md with horizon: hot.
+# Warning-only (not a hard fail) — exceeding must not block delivery of everything else
+# (the same principle as CLAUDE.md conflict handling, issue #226).
 HOT_BUDGET_LIMIT=150
 if [ -d "$CLAUDE_MEMORY_DIR" ]; then
     HOT_LINES=0
@@ -5205,7 +7503,7 @@ fi
 
 # (Step 6b removed — repo rename no longer supported, no link migration needed)
 
-# === Step 6b2: Self-heal missing extensions/ (WP-7 Ф133) ===
+# === Step 6b2: Self-heal missing extensions/ (WP-7 Phase 133) ===
 # setup.sh never created $WORKSPACE_DIR/extensions/ before this fix (only
 # read from it — MCP_USER below, day-open-hooks-runner.sh step 0), so every
 # install that ran setup.sh before this fix landed and will never re-run
@@ -5230,7 +7528,7 @@ if [ -f "$MCP_WORKSPACE" ] && py_available; then
     $PY_BIN -c "
 import json, sys
 
-with open(sys.argv[1]) as f:
+with open(sys.argv[1], encoding='utf-8') as f:
     data = json.load(f)
 
 servers = data.get('mcpServers', {})
@@ -5253,7 +7551,7 @@ if changed:
     ordered = {'iwe-knowledge': servers.pop('iwe-knowledge')}
     ordered.update(servers)
     data['mcpServers'] = ordered
-    with open(sys.argv[1], 'w') as f:
+    with open(sys.argv[1], 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write('\n')
     removed = ', '.join(old_keys) if old_keys else ''
@@ -5266,8 +7564,8 @@ if changed:
 " "$MCP_WORKSPACE" 2>/dev/null
 elif [ ! -f "$MCP_WORKSPACE" ] && [ -f "$MCP_TEMPLATE" ]; then
     # No workspace .mcp.json — copy from template.
-    # issue #786: голый cp оставлял {{HOME_DIR}} буквально — ext-railway не
-    # стартовал. Та же процедура подстановки, что уже применяется к CLAUDE.md.
+    # issue #786: a bare cp left {{HOME_DIR}} literally — ext-railway did not
+    # start. The same substitution procedure that is already applied to CLAUDE.md.
     if substitute_claude_placeholders "$MCP_TEMPLATE" "$MCP_WORKSPACE"; then
         echo "  ✓ .mcp.json создан из шаблона (Gateway)"
     else
@@ -5284,13 +7582,13 @@ elif [ -f "$MCP_WORKSPACE" ] && ! py_available; then
     fi
 fi
 
-# issue #786 (гэп, найденный ревью после первого фикса): три ветки выше чинят
-# только «файла ещё нет» или «сервер устарел». Автор issue сообщал о файле,
-# ПОБАЙТНО ИДЕНТИЧНОМ шаблону — python-миграция такой файл не трогает
-# (changed остаётся false, нет устаревших ключей), а без python3 ветка просто
-# предупреждает. {{HOME_DIR}} в уже существующем workspace-файле не лечился
-# ни одним путём. Проверяем и чиним отдельно, независимо от того, что
-# случилось выше.
+# issue #786 (a gap found by review after the first fix): the three branches above only fix
+# "the file does not exist yet" or "the server is outdated". The issue author reported a file
+# BYTE-IDENTICAL to the template — the python migration does not touch such a file
+# (changed stays false, no stale keys), and without python3 the branch just
+# warns. {{HOME_DIR}} in an already existing workspace file was not healed by
+# any path. We check and fix separately, regardless of what
+# happened above.
 if [ -f "$MCP_WORKSPACE" ] && grep -qF '{{HOME_DIR}}' "$MCP_WORKSPACE" 2>/dev/null; then
     if sed_inplace "s|{{HOME_DIR}}|$(sed_escape_replacement "${ENV_HOME_DIR:-$HOME}")|g" "$MCP_WORKSPACE"; then
         echo "  ✓ .mcp.json: {{HOME_DIR}} подставлен в уже существующем файле (issue #786)"
@@ -5298,6 +7596,116 @@ if [ -f "$MCP_WORKSPACE" ] && grep -qF '{{HOME_DIR}}' "$MCP_WORKSPACE" 2>/dev/nu
         echo "  ✗ .mcp.json: не удалось подставить {{HOME_DIR}} в уже существующий файл"
     fi
 fi
+
+# WP-7 (template cleanup, 2026-11-01): until this release the template .mcp.json
+# shipped the author's ext-railway server, whose command is a wrapper from the author's
+# secrets directory. The user does not have this file, so the server crashed on every
+# agent start. Step 6c above keeps all of the user's servers, so a single
+# removal from the template fixes only new installs; here is the migration for
+# already installed copies.
+#
+# One rule for all cases: an entry is removed only if its command points
+# to the railway wrapper in the home folder (with the path substituted or with an
+# unsubstituted placeholder) AND this file is not in place. If the file exists, the person
+# connected railway themselves, and the entry stays. Existence is checked by bash, not by
+# Python: on Windows native Python does not understand Git Bash paths like /c/Users/...
+# The step comes AFTER the home folder substitution and BEFORE merging in mcp-user.json:
+# a railway that the person described themselves in extensions/mcp-user.json will be merged
+# back. Python or jq — whichever is available; if neither is present the step is skipped
+# with a message (like the merge below): cutting JSON by text replacement is unreliable.
+# BEGIN-TESTABLE: drop-dead-railway-mcp
+drop_dead_railway_mcp() {
+    local mcp_file="$1" home_dir="${2%/}"
+    local tpl_cmd='{{HOME_DIR}}/.secrets/mcp-railway.sh'
+    local real_cmd="$home_dir/.secrets/mcp-railway.sh"
+    local tmp removed
+
+    [ -f "$mcp_file" ] || return 0
+    grep -qF 'mcp-railway.sh' "$mcp_file" 2>/dev/null || return 0
+    [ -e "$real_cmd" ] && return 0
+
+    # .mcp.json is a symlink (e.g. from a home-files manager): mv would replace the
+    # symlink with a regular file and silently break the user's setup. We do not touch it,
+    # and say what to remove by hand.
+    if [ -L "$mcp_file" ]; then
+        echo "  ○ .mcp.json — ярлык, автоматическая чистка пропущена: в нём осталась запись railway без файла запуска."
+        echo "    Удалите сервер с командой .../.secrets/mcp-railway.sh в исходном файле, на который ведёт ярлык."
+        return 0
+    fi
+
+    tmp=$(mktemp "${mcp_file}.railway.XXXXXX") || {
+        echo "  ✗ .mcp.json: не удалось создать временный файл, ext-railway не проверен"
+        return 0
+    }
+    # The .mcp.json permissions are preserved: mktemp creates a file with mode 600, and after
+    # mv that would silently replace the user's permissions. The mode is remembered before writing
+    # (GNU stat, otherwise BSD stat) and set on the temporary file before mv. Not
+    # cp -p: that would carry a "read-only" mode (400/444) over to the temporary file
+    # BEFORE writing, and writing to it would fail.
+    local mode
+    mode=$(stat -c '%a' "$mcp_file" 2>/dev/null || stat -f '%Lp' "$mcp_file" 2>/dev/null) || mode=""
+    if [ -z "$mode" ]; then
+        rm -f "$tmp"
+        echo "  ✗ .mcp.json: не удалось прочитать права файла, ext-railway не проверен"
+        return 0
+    fi
+    if py_available; then
+        removed=$($PY_BIN - "$mcp_file" "$tmp" "$tpl_cmd" "$real_cmd" <<'PY'
+import json, sys
+
+src, dst, tpl_cmd, real_cmd = sys.argv[1:5]
+with open(src, encoding='utf-8') as f:
+    data = json.load(f)
+servers = data.get('mcpServers')
+removed = []
+if isinstance(servers, dict):
+    for name, cfg in list(servers.items()):
+        if isinstance(cfg, dict) and cfg.get('command') in (tpl_cmd, real_cmd):
+            del servers[name]
+            removed.append(name)
+if removed:
+    with open(dst, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write('\n')
+print(' '.join(removed))
+PY
+        ) || removed="__error__"
+    elif command -v jq >/dev/null 2>&1; then
+        # As in the Python branch: only object entries; a value of another type
+        # (null, string) is left alone by the filter rather than deleted along the way.
+        local jq_match='(.value | type) == "object" and (.value.command == $tpl or .value.command == $real)'
+        removed=$(jq -r --arg tpl "$tpl_cmd" --arg real "$real_cmd" \
+            "[(.mcpServers // {}) | objects | to_entries[] | select($jq_match) | .key] | join(\" \")" \
+            "$mcp_file" 2>/dev/null) || removed="__error__"
+        if [ -n "$removed" ] && [ "$removed" != "__error__" ]; then
+            jq --arg tpl "$tpl_cmd" --arg real "$real_cmd" \
+                ".mcpServers |= with_entries(select(($jq_match) | not))" \
+                "$mcp_file" > "$tmp" 2>/dev/null || removed="__error__"
+        fi
+    else
+        rm -f "$tmp"
+        echo "  ○ .mcp.json: нет ни python3, ни jq — проверка устаревшего ext-railway пропущена"
+        echo "    Если агент сообщает, что ext-railway не запускается, удалите этот сервер из .mcp.json вручную."
+        return 0
+    fi
+
+    if [ "$removed" = "__error__" ]; then
+        rm -f "$tmp"
+        echo "  ✗ .mcp.json: не удалось разобрать файл, ext-railway не проверен"
+    elif [ -n "$removed" ]; then
+        if chmod "$mode" "$tmp" && mv "$tmp" "$mcp_file"; then
+            echo "  ✓ .mcp.json: убран неработающий сервер railway ($removed) — файла его запуска нет в домашней папке"
+        else
+            rm -f "$tmp"
+            echo "  ✗ .mcp.json: не удалось записать файл, ext-railway не убран"
+        fi
+    else
+        rm -f "$tmp"
+    fi
+    return 0
+}
+# END-TESTABLE: drop-dead-railway-mcp
+drop_dead_railway_mcp "$MCP_WORKSPACE" "${ENV_HOME_DIR:-$HOME}"
 
 # Merge extensions/mcp-user.json into workspace .mcp.json (always, if both exist)
 if [ -f "$MCP_WORKSPACE" ] && [ -f "$MCP_USER" ]; then
@@ -5316,24 +7724,250 @@ if [ -f "$MCP_WORKSPACE" ] && [ -f "$MCP_USER" ]; then
     fi
 fi
 
-# === Step 6d: Rebuild generated runtime ПЕРЕД roles reinstall (WP-273 R5 fix) ===
-# Round 5 Евгения обнаружил порядковую проблему: roles reinstall вызывался ДО build-runtime,
-# из-за чего install.sh брал плисты из устаревшего .iwe-runtime/ или legacy FMT с placeholder'ами.
-# Правильный порядок: сначала пересобрать .iwe-runtime/ из актуального FMT + .exocortex.env,
-# потом install.sh каждой роли (чтение из свежего runtime).
+# === Step 6d: Rebuild generated runtime BEFORE roles reinstall (WP-273 R5 fix) ===
+# Evgeny's Round 5 found an ordering problem: roles reinstall was called BEFORE build-runtime,
+# so install.sh took plists from a stale .iwe-runtime/ or legacy FMT with placeholders.
+# The correct order: first rebuild .iwe-runtime/ from the current FMT + .exocortex.env,
+# then install.sh of each role (reading from the fresh runtime).
 run_build_runtime_or_die
 
-# Reinstall roles if changed (ПОСЛЕ build-runtime — install читает из свежего .iwe-runtime/)
+# Linux scheduler ownership is checked immediately before touching the user's
+# systemd units or crontab. A secondary workspace must never claim the primary
+# installation's schedule, and a missing schedule is not proof of ownership.
+linux_systemd_strategist_owned() {
+    local unit root count current_root service timer expected_command
+    current_root="$(canonical_workspace_path "$WORKSPACE_DIR")"
+    for unit in iwe-strategist-morning iwe-strategist-weekreview; do
+        service="$HOME/.config/systemd/user/$unit.service"
+        timer="$HOME/.config/systemd/user/$unit.timer"
+        [ -f "$service" ] && [ -f "$timer" ] || return 1
+        [ ! -L "$service" ] && [ ! -L "$timer" ] || return 1
+        [ ! -e "$service.d" ] && [ ! -e "$timer.d" ] || return 1
+        ! grep -q '^EnvironmentFile=' "$service" || return 1
+        count=$(grep -c '^Environment=IWE_WORKSPACE=' "$service" || true)
+        [ "$count" -eq 1 ] || return 1
+        root=$(sed -n 's/^Environment=IWE_WORKSPACE=//p' "$service")
+        [ "$(canonical_workspace_path "$root")" = "$current_root" ] || return 1
+        count=$(grep -c '^Unit=' "$timer" || true)
+        [ "$count" -eq 1 ] && grep -Fxq "Unit=$unit.service" "$timer" || return 1
+        expected_command="$WORKSPACE_DIR/.iwe-runtime/roles/strategist/scripts/strategist.sh"
+        count=$(grep -c '^ExecStart=' "$service" || true)
+        [ "$count" -eq 1 ] || return 1
+        case "$unit" in
+            iwe-strategist-morning) grep -Fxq "ExecStart=$expected_command morning" "$service" || return 1 ;;
+            iwe-strategist-weekreview) grep -Fxq "ExecStart=$expected_command week-review" "$service" || return 1 ;;
+        esac
+    done
+}
+
+linux_cron_strategist_owned() {
+    local cron_text expected_prefix expected_command begin end line
+    local minute hour day month weekday command
+    local inside=false begins=0 ends=0 morning=0 weekreview=0
+    command -v crontab >/dev/null 2>&1 || return 1
+    cron_text=$(crontab -l 2>/dev/null) || return 1
+    [ -f "$SCRIPT_DIR/roles/lib/scheduler-cron.sh" ] || return 1
+    # This helper defines the exact prefix written by the role installer.
+    # A partially edited block is left untouched for manual reconciliation.
+    . "$SCRIPT_DIR/roles/lib/scheduler-cron.sh"
+    expected_prefix=$(IWE_TEMPLATE="$SCRIPT_DIR" \
+        IWE_WORKSPACE="$WORKSPACE_DIR" \
+        IWE_RUNTIME="$WORKSPACE_DIR/.iwe-runtime" \
+        IWE_GOVERNANCE_REPO="${EFFECTIVE_GOVERNANCE_REPO:-$(effective_governance_repo)}" \
+        iwe_cron_env_prefix)
+    expected_command="$WORKSPACE_DIR/.iwe-runtime/roles/strategist/scripts/strategist.sh"
+    begin='# BEGIN IWE-strategist (cron fallback, issue #454)'
+    end='# END IWE-strategist'
+    while IFS= read -r line; do
+        case "$line" in
+            "$begin")
+                if $inside || [ "$begins" -ne 0 ]; then return 1; fi
+                inside=true
+                begins=$((begins + 1))
+                ;;
+            "$end")
+                if ! $inside; then return 1; fi
+                inside=false
+                ends=$((ends + 1))
+                ;;
+            *)
+                if $inside; then
+                    case "$line" in *'#'*|'') return 1 ;; esac
+                    read -r minute hour day month weekday command <<EOF
+$line
+EOF
+                    [ -n "$command" ] || return 1
+                    case "$command" in
+                        "$expected_prefix $expected_command morning >> $HOME/logs/strategist/cron-morning.log 2>&1")
+                            morning=$((morning + 1)) ;;
+                        "$expected_prefix $expected_command week-review >> $HOME/logs/strategist/cron-weekreview.log 2>&1")
+                            weekreview=$((weekreview + 1)) ;;
+                        *) return 1 ;;
+                    esac
+                else
+                    case "$line" in
+                        \#*|'') ;;
+                        *strategist.sh*) return 1 ;;
+                    esac
+                fi
+                ;;
+        esac
+    done <<EOF
+$cron_text
+EOF
+    ! $inside && [ "$begins" -eq 1 ] && [ "$ends" -eq 1 ] &&
+        [ "$morning" -eq 1 ] && [ "$weekreview" -eq 1 ]
+}
+
+reinstall_linux_strategist() {
+    local systemd_dir="$HOME/.config/systemd/user" cron_text="" systemd_found=false cron_found=false
+    local role_dir="$SCRIPT_DIR/roles/strategist" unit state active_units=()
+    local cron_backup_dir cron_backup
+
+    for unit in iwe-strategist-morning iwe-strategist-weekreview; do
+        if [ -e "$systemd_dir/$unit.service" ] || [ -L "$systemd_dir/$unit.service" ] ||
+           [ -e "$systemd_dir/$unit.timer" ] || [ -L "$systemd_dir/$unit.timer" ]; then
+            systemd_found=true
+        fi
+    done
+    if ! command -v crontab >/dev/null 2>&1; then
+        echo "  ○ Linux-расписание Стратега не изменено: crontab недоступен, отсутствие второго расписания не подтверждено"
+        return 0
+    fi
+    if ! cron_text=$(crontab -l 2>&1); then
+        case "$cron_text" in
+            *'no crontab for '*) cron_text="" ;;
+            *)
+                echo "  ○ Linux-расписание Стратега не изменено: не удалось прочитать crontab"
+                return 0
+                ;;
+        esac
+    fi
+    if printf '%s\n' "$cron_text" | grep -Eq '^# (BEGIN|END) IWE-strategist( |$)|^[[:space:]]*[^#[:space:]].*strategist\.sh'; then
+        cron_found=true
+    fi
+
+    if $HOST_GLOBAL_OWNER_CONFLICT; then
+        echo "  ○ Linux-расписание Стратега не изменено: $HOST_GLOBAL_OWNER_CONFLICT_REASON"
+        return 0
+    fi
+    if $systemd_found && $cron_found; then
+        echo "  ○ Linux-расписание Стратега не изменено: найдены и systemd, и cron; выберите один вручную"
+        return 0
+    fi
+    if $systemd_found; then
+        if ! command -v systemctl >/dev/null 2>&1 ||
+           ! systemctl --user list-timers --no-legend >/dev/null 2>&1; then
+            echo "  ○ Linux-расписание Стратега не изменено: нет пользовательской шины systemd; переход на cron требует ручного решения"
+            return 0
+        fi
+        if ! linux_systemd_strategist_owned; then
+            echo "  ○ Linux-расписание Стратега не изменено: владелец systemd units не подтверждён"
+            return 0
+        fi
+        for unit in iwe-strategist-morning iwe-strategist-weekreview; do
+            state=$(systemctl --user is-enabled "$unit.timer" 2>/dev/null || true)
+            case "$state" in
+                disabled|masked|masked-runtime) continue ;;
+                enabled) ;;
+                *)
+                    echo "  ○ Linux-расписание Стратега не изменено: неизвестное состояние $unit.timer ($state)"
+                    return 0
+                    ;;
+            esac
+            if [ "$(systemctl --user is-active "$unit.timer" 2>/dev/null || true)" != active ]; then
+                echo "  ○ Linux-расписание Стратега не изменено: $unit.timer включён, но остановлен; запуск требует ручного решения"
+                return 0
+            fi
+            active_units+=("$unit.timer")
+        done
+        if [ "${#active_units[@]}" -eq 0 ]; then
+            echo "  ○ Linux-расписание Стратега отключено пользователем; автоматическая переустановка пропущена"
+            return 0
+        fi
+    elif $cron_found; then
+        if command -v systemctl >/dev/null 2>&1 &&
+           systemctl --user list-timers --no-legend >/dev/null 2>&1; then
+            echo "  ○ Linux-расписание Стратега не изменено: cron установлен при доступном systemd; переход требует ручного решения"
+            return 0
+        fi
+        if ! linux_cron_strategist_owned; then
+            echo "  ○ Linux-расписание Стратега не изменено: владелец cron-блока не подтверждён или задание отключено"
+            return 0
+        fi
+        cron_backup_dir="$HOME/.local/state/iwe/cron-backups"
+        mkdir -p -m 700 "$cron_backup_dir"
+        chmod 700 "$cron_backup_dir"
+        if ! cron_backup=$(mktemp "$cron_backup_dir/strategist.XXXXXXXX"); then
+            echo "  ⚠ Стратег: не удалось создать резервную копию crontab" >&2
+            return 1
+        fi
+        chmod 600 "$cron_backup"
+        if ! crontab -l > "$cron_backup"; then
+            rm -f "$cron_backup"
+            echo "  ⚠ Стратег: не удалось сохранить crontab перед обновлением" >&2
+            return 1
+        fi
+        echo "  • Предыдущее расписание cron сохранено: $cron_backup"
+    else
+        echo "  ○ Linux-расписание Стратега не найдено; автоматическая установка без доказательства владения пропущена"
+        return 0
+    fi
+
+    if ! IWE_WORKSPACE="$WORKSPACE_DIR" \
+         IWE_TEMPLATE="$SCRIPT_DIR" \
+         IWE_SCRIPTS="$SCRIPT_DIR/scripts" \
+         IWE_RUNTIME="$WORKSPACE_DIR/.iwe-runtime" \
+         IWE_GOVERNANCE_REPO="${EFFECTIVE_GOVERNANCE_REPO:-$(effective_governance_repo)}" \
+         bash "$role_dir/install.sh"; then
+        echo "  ⚠ Стратег: переустановка расписания не завершена; проверьте её вручную"
+        return 1
+    fi
+    if $systemd_found; then
+        for unit in "${active_units[@]}"; do
+            if ! systemctl --user restart "$unit"; then
+                echo "  ⚠ $unit: новое время не применено; перезапустите таймер вручную"
+                return 1
+            fi
+        done
+    fi
+    echo "  ✓ Стратег: Linux-расписание обновлено"
+}
+
+print_optional_linux_role_instruction() {
+    local role="$1" display="$2"
+    printf '  ○ %s: если расписание установлено вручную, обновите его: ' "$display"
+    printf 'IWE_WORKSPACE=%q IWE_TEMPLATE=%q IWE_RUNTIME=%q IWE_SCRIPTS=%q IWE_GOVERNANCE_REPO=%q bash %q\n' \
+        "$WORKSPACE_DIR" "$SCRIPT_DIR" "$WORKSPACE_DIR/.iwe-runtime" \
+        "$SCRIPT_DIR/scripts" "${EFFECTIVE_GOVERNANCE_REPO:-$(effective_governance_repo)}" \
+        "$SCRIPT_DIR/roles/$role/install.sh"
+}
+
+# Reinstall roles if changed (AFTER build-runtime — install reads from the fresh .iwe-runtime/)
 ROLES_CHANGED=false
+STRATEGIST_CHANGED=false
+SYNCHRONIZER_CHANGED=false
+EXTRACTOR_CHANGED=false
 for f in "${NEW_FILES[@]}" "${UPDATED_FILES[@]}"; do
     case "$f" in roles/*)
         ROLES_CHANGED=true
-        break
+        ;;
+    esac
+    case "$f" in roles/strategist/*|roles/lib/*)
+        STRATEGIST_CHANGED=true
+        ;;
+    esac
+    case "$f" in roles/synchronizer/*|roles/lib/*)
+        SYNCHRONIZER_CHANGED=true
+        ;;
+    esac
+    case "$f" in roles/extractor/*|roles/lib/*)
+        EXTRACTOR_CHANGED=true
         ;;
     esac
 done
 
-if $ROLES_CHANGED && command -v launchctl >/dev/null 2>&1; then
+if $ROLES_CHANGED && [ "$(uname -s)" != Linux ] && command -v launchctl >/dev/null 2>&1; then
     # issue #768: role installers register real launchd jobs under the
     # current user's real $HOME — a foreign/unowned host-global state must
     # not have those jobs reloaded pointing at this copy.
@@ -5343,26 +7977,108 @@ if $ROLES_CHANGED && command -v launchctl >/dev/null 2>&1; then
     else
     echo ""
     echo "Роли обновлены. Переустановка..."
-    # WP-529 Ф94 (peer-session 2026-09-08-32): $HOME/.iwe-paths is a legacy
+    # WP-529 Phase 94 (peer-session 2026-09-08-32): $HOME/.iwe-paths is a legacy
     # path install-iwe-paths.sh stopped writing — sourcing it here silently
     # no-op'd (`[ -f ... ] && .` is not an error if the file is absent), so
     # role installers ran without IWE_RUNTIME/IWE_TEMPLATE/IWE_SCRIPTS in
     # their environment. update.sh already knows all of these; pass them
     # explicitly instead of relying on a file that may not exist.
     ROLE_REINSTALL_GOV="${EFFECTIVE_GOVERNANCE_REPO:-$(effective_governance_repo)}"
+    # BEGIN-TESTABLE: role-reinstall-loop (scripts/tests/test-update-issue-1143.sh
+    # extracts exactly this block by these two sentinel comments and evals
+    # it in a sandbox — keep the sentinels on their own line, verbatim, if
+    # this block moves or is edited).
+    # WP-529 Ф270, finding M1 (rc.13 Mac check): setup.sh --core leaves the
+    # auto:true roles out and records that in .iwe-install-mode, but this
+    # loop installed them anyway. Kept apart from is_auto: the role still
+    # wants to run on its own, the user just did not allow it here.
+    core_mode=false
+    [ "$(head -n 1 "$WORKSPACE_DIR/.iwe-install-mode" 2>/dev/null | tr -d '\r\t ')" = "core" ] && core_mode=true
     for role_dir in "$SCRIPT_DIR"/roles/*/; do
         [ -f "$role_dir/install.sh" ] && [ -f "$role_dir/role.yaml" ] || continue
-        if grep -q 'auto:.*true' "$role_dir/role.yaml" 2>/dev/null; then
-            IWE_WORKSPACE="$WORKSPACE_DIR" \
-            IWE_TEMPLATE="$SCRIPT_DIR" \
-            IWE_SCRIPTS="$SCRIPT_DIR/scripts" \
-            IWE_RUNTIME="$WORKSPACE_DIR/.iwe-runtime" \
-            IWE_GOVERNANCE_REPO="$ROLE_REINSTALL_GOV" \
-            bash "$role_dir/install.sh" 2>/dev/null && \
-                echo "  ✓ $(basename "$role_dir") переустановлен" || \
-                echo "  ○ $(basename "$role_dir"): переустановите вручную"
+        role_name="$(basename "$role_dir")"
+        is_auto=false
+        grep -q 'auto:.*true' "$role_dir/role.yaml" 2>/dev/null && is_auto=true
+
+        # An auto:true role is not touched at all on a core install, even if
+        # some of its jobs are on disk: install.sh (strategist) loads every
+        # job it has, and no file on disk proves which ones the user loaded
+        # by hand (peer session 2026-11-12-16, Kimi and Codex).
+        if $core_mode && $is_auto; then
+            echo "  ○ $role_name: установка в урезанном режиме (--core) — роль не трогаем."
+            echo "    Включить или обновить: bash \"${role_dir}install.sh\""
+            continue
+        fi
+
+        # issue #1143: a role with auto:false (synchronizer, extractor) is
+        # never reinstalled here, so a user who installed it before the
+        # plist template changed (e.g. 0.40.0 added IWE_SCRIPTS, line 62)
+        # keeps running the stale plist forever — update.sh only knows how
+        # to activate a role the user never asked for (that's what `auto`
+        # means), not how to refresh one already on disk. Detect "already
+        # installed" generically: every role's install.sh declares its own
+        # `PLIST_DST=` line (same convention across synchronizer/extractor);
+        # the role is already installed if that file exists on disk.
+        plist_dst=""
+        plist_dst_line="$(grep -m1 '^PLIST_DST=' "$role_dir/install.sh" 2>/dev/null)" || true
+        if [ -n "$plist_dst_line" ]; then
+            plist_dst="$(eval "$plist_dst_line"; printf '%s' "$PLIST_DST")"
+        fi
+        already_installed=false
+        [ -n "$plist_dst" ] && [ -f "$plist_dst" ] && already_installed=true
+
+        if $is_auto || $already_installed; then
+            # install.sh unconditionally does `launchctl unload` + `load`
+            # (that's correct for auto:true and for a first-time install),
+            # but for an already-installed auto:false role the user may
+            # have deliberately `launchctl unload`-ed it while leaving the
+            # plist file in place — its `load` would fire RunAtLoad once
+            # before we could undo it, dispatching a job the user turned
+            # off. Detect that case before calling install.sh and tell it
+            # to skip `load` outright (IWE_SKIP_LOAD) instead of racing a
+            # load-then-unload after the fact.
+            was_loaded=false
+            skip_load=""
+            if ! $is_auto && [ -n "$plist_dst" ]; then
+                plist_label="$(basename "$plist_dst" .plist)"
+                launchctl list "$plist_label" >/dev/null 2>&1 && was_loaded=true
+                $was_loaded || skip_load=1
+            fi
+
+            # Only stderr is captured (2>&1 then 1>/dev/null): its last line
+            # tells the user why the installer failed.
+            if installer_stderr="$(IWE_WORKSPACE="$WORKSPACE_DIR" \
+                IWE_TEMPLATE="$SCRIPT_DIR" \
+                IWE_SCRIPTS="$SCRIPT_DIR/scripts" \
+                IWE_RUNTIME="$WORKSPACE_DIR/.iwe-runtime" \
+                IWE_GOVERNANCE_REPO="$ROLE_REINSTALL_GOV" \
+                IWE_SKIP_LOAD="$skip_load" \
+                bash "$role_dir/install.sh" 2>&1 1>/dev/null)"; then
+                echo "  ✓ $role_name переустановлен"
+            else
+                installer_rc=$?
+                echo "  ○ $role_name: переустановка не удалась (код $installer_rc). Повторить: bash \"${role_dir}install.sh\""
+                [ -z "$installer_stderr" ] || printf '    %s\n' "${installer_stderr##*$'\n'}"
+            fi
         fi
     done
+    # END-TESTABLE: role-reinstall-loop
+    fi
+fi
+
+if [ "$(uname -s)" = Linux ] && ! $CHECK_ONLY && [ -z "${SETUP_CI:-}" ]; then
+    if $STRATEGIST_CHANGED; then
+        echo ""
+        echo "Роли обновлены. Проверка Linux-расписания..."
+        reinstall_linux_strategist
+    fi
+    # These roles have auto:false. Updating their files must not silently
+    # activate an optional scheduler that the user installed only by choice.
+    if $SYNCHRONIZER_CHANGED; then
+        print_optional_linux_role_instruction synchronizer Синхронизатор
+    fi
+    if $EXTRACTOR_CHANGED; then
+        print_optional_linux_role_instruction extractor Экстрактор
     fi
 fi
 
@@ -5384,6 +8100,10 @@ fi
 # This ensures validators (D1/D9/D10) and future updates see the correct file list.
 # Fork-local exclusions live in update-manifest.local.json (issue #247) —
 # never written by this script, merged by check-manifest-coverage.py and 6f below.
+if ! restore_rollback_hooks_before_manifest; then
+    echo "ОШИБКА: проверки git репозитория управления не возвращены к версии v$UPSTREAM_VERSION; список версии не заменён, маркер .update-incomplete сохранён. Повторите обновление." >&2
+    exit "$EXIT_RUNTIME"
+fi
 if [ -f "$MANIFEST" ]; then
     cp "$MANIFEST" "$SCRIPT_DIR/update-manifest.json" \
         && echo "  • update-manifest.json: заменён remote manifest (v$UPSTREAM_VERSION)"
@@ -5403,7 +8123,7 @@ import json, os, sys
 script_dir = os.path.realpath(sys.argv[1])
 manifest_path = os.path.join(script_dir, "update-manifest.json")
 
-with open(manifest_path) as f:
+with open(manifest_path, encoding='utf-8') as f:
     manifest = json.load(f)
 
 def _path(e): return e["path"] if isinstance(e, dict) else e
@@ -5417,7 +8137,7 @@ local_manifest_path = os.path.join(script_dir, "update-manifest.local.json")
 local_excluded = []
 if os.path.isfile(local_manifest_path):
     try:
-        with open(local_manifest_path) as f:
+        with open(local_manifest_path, encoding='utf-8') as f:
             local_excluded = [_path(e) for e in json.load(f).get("excluded_paths", [])]
     except (json.JSONDecodeError, TypeError) as exc:
         print(f"  [warn] update-manifest.local.json unreadable, ignored: {exc}")
@@ -5426,7 +8146,7 @@ def _locally_excluded(rel):
     return any(rel == e.rstrip("/") or rel.startswith(e.rstrip("/") + "/")
                for e in local_excluded)
 
-L1_DIRS = [".claude/hooks", ".claude/rules", ".claude/skills"]
+L1_DIRS = [".claude/hooks", ".claude/rules", ".claude/skills", ".codex"]
 L1_PREFIXES = ["memory/protocol-"]
 
 orphans = []
@@ -5482,13 +8202,13 @@ validate_no_install_values_in_applied_additions() {
             head -1 | cut -d= -f2- |
             sed -E 's/^"//; s/"$//; s/^'"'"'//; s/'"'"'$//')
         [ -n "$value" ] || continue
-        # issue #397: guard ищет значение как ПОДСТРОКУ во всех добавленных строках.
-        # Для путей (WORKSPACE_DIR и т.п.) это осмысленно — случайное совпадение с
-        # абсолютным личным путём маловероятно. Но CLAUDE_PATH по умолчанию из setup —
-        # голое имя команды (`claude`), а не путь: подстрока "claude" совпадает почти в
-        # любом добавленном файле шаблона (comments, имена claude-peer-adapter.sh и т.д.)
-        # и превращает guard в постоянный ложный блок. Guard значимого текста-пути без
-        # "/" не несёт — только настоящие абсолютные пути отличают личную инсталляцию.
+        # issue #397: the guard looks for the value as a SUBSTRING in all added lines.
+        # For paths (WORKSPACE_DIR etc.) this makes sense — an accidental match with an
+        # absolute personal path is unlikely. But CLAUDE_PATH from setup defaults to
+        # a bare command name (`claude`), not a path: the substring "claude" matches in almost
+        # any added template file (comments, names like claude-peer-adapter.sh, etc.)
+        # and turns the guard into a permanent false block. A guard value without
+        # "/" carries no path meaning — only real absolute paths distinguish a personal installation.
         case "$value" in
             */*) ;;
             *) continue ;;
@@ -5508,9 +8228,9 @@ validate_no_install_values_in_applied_additions() {
     # occur no more often than in the target. Cross-file matches, unverified
     # payloads and locally duplicated canonical lines remain fail-closed.
     #
-    # Детерминированно в обоих окружениях (peer-review Codex, 2026-08-24-07):
-    # python-путь и shell-фоллбек дают одинаковый результат на одном манифесте
-    # — P0 не остаётся воспроизводимым только в окружениях без python3/python.
+    # Deterministic in both environments (Codex peer review, 2026-08-24-07):
+    # the python path and the shell fallback give the same result on one manifest
+    # — P0 does not stay reproducible only in environments without python3/python.
     # Upstream manifest of this run; the reader itself is manifest_sha256_of (top level).
     manifest_sha256_for_path() {
         manifest_sha256_of "$MANIFEST" "$1"
@@ -5523,16 +8243,16 @@ validate_no_install_values_in_applied_additions() {
             continue
         fi
         echo "  install-path guard: $fpath -- no manifest hash match, falling back to verified target-line provenance" >&2
-        # Полное текущее содержимое файла на диске, не git-diff working
-        # tree против HEAD. Cold-context review нашёл живую дыру: если файл
-        # уже ЗАКОММИЧЕН до этого прогона (второй прогон update.sh после
-        # ручного коммита, пре-commit хук и т.п.) — git diff между working
-        # tree и HEAD пуст для этого файла (разницы нет), applied_additions
-        # становится пустой строкой, "[ -n ... ] || continue" молча
-        # пропускает файл ЦЕЛИКОМ из проверки — реальная утечка проходит
-        # незамеченной. Файл в APPLIED_PATHS означает "этот прогон его
-        # затронул", независимо от git-статуса — сканировать нужно то, что
-        # реально лежит на диске сейчас.
+        # The full current contents of the file on disk, not a git diff of the working
+        # tree against HEAD. A cold-context review found a live hole: if the file
+        # is already COMMITTED before this run (a second update.sh run after a
+        # manual commit, a pre-commit hook, etc.) — the git diff between working
+        # tree and HEAD is empty for this file (no difference), applied_additions
+        # becomes an empty string, "[ -n ... ] || continue" silently
+        # skips the file ENTIRELY from the check — a real leak passes
+        # unnoticed. A file in APPLIED_PATHS means "this run touched it",
+        # regardless of git status — what must be scanned is what
+        # actually lies on disk right now.
         if [ -f "$SCRIPT_DIR/$fpath" ]; then
             applied_additions=$(sed -n 'p' "$SCRIPT_DIR/$fpath")
         else
@@ -5576,18 +8296,20 @@ if ! validate_no_install_values_in_applied_additions; then
     echo "  ОШИБКА: обновление остановлено, чтобы не оставить install paths в шаблоне." >&2
     exit 1
 fi
+
 if [ "${#APPLIED_PATHS[@]}" -gt 0 ]; then
     echo "  ✓ Установочные пути не попали в применённые строки."
     echo "  ℹ Изменения оставлены незакоммиченными: проверьте их и синхронизируйте форк через git."
+    report_executable_index_mismatches manifest
 else
     echo "  Нет изменений шаблона для проверки."
 fi
 
-# === Step 7.5: Migration hint — initial-marker для old clones (0.28.5+) ===
-# Если у пользователя есть Strategy.md без маркера IWE-INITIAL-NEEDED — намекнуть.
-# Это для пользователей, склонировавших до 0.28.5 (skeleton-marker появился в 0.28.5).
-# WP-273 0.29.4 R6.4 fix: после WP-273 .exocortex.env живёт в workspace, не в FMT.
-# Раньше использовали $SCRIPT_DIR (FMT) → файла там нет → hint никогда не показывался.
+# === Step 7.5: Migration hint — initial-marker for old clones (0.28.5+) ===
+# If the user has a Strategy.md without the IWE-INITIAL-NEEDED marker — give a hint.
+# This is for users who cloned before 0.28.5 (the skeleton marker appeared in 0.28.5).
+# WP-273 0.29.4 R6.4 fix: after WP-273 .exocortex.env lives in the workspace, not in FMT.
+# Previously $SCRIPT_DIR (FMT) was used → the file is not there → the hint was never shown.
 ENV_FILE="${WORKSPACE_DIR}/.exocortex.env"
 if [ -f "$ENV_FILE" ]; then
     ENV_WS=$(grep -E '^WORKSPACE_DIR=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")
@@ -5611,11 +8333,28 @@ if ! run_post_apply_backfills_or_die; then
     exit "$EXIT_RUNTIME"
 fi
 
+# replace_updater_after_rollback — a confirmed rollback ran on the newer updater (Step 0 kept it);
+# leaving it in place mixed the candidate's update.sh with the 0.41.11 manifest until the next run
+# (WP-529 Ф270, F4 of the v0.42.0-rc.4 red team). Same rename as Step 0: this process keeps its
+# open inode.
+replace_updater_after_rollback() {
+    [ "$ROLLBACK_DETECTED" = true ] && [ -n "${STEP0_OLDER_UPDATER:-}" ] && [ -f "$STEP0_OLDER_UPDATER" ] \
+        || return 0
+    local staged="$SCRIPT_DIR/.update.sh.staged.$$"
+    if cp "$STEP0_OLDER_UPDATER" "$staged" && chmod +x "$staged" && mv -f "$staged" "$SCRIPT_DIR/update.sh"; then
+        echo "  • update.sh: заменён версией выпуска v$UPSTREAM_VERSION (откат)"
+    else
+        rm -f "$staged"
+        echo "  ⚠ update.sh: не удалось заменить версией v$UPSTREAM_VERSION — её поставит следующий запуск."
+    fi
+}
+replace_updater_after_rollback
+
 # === Done ===
 echo ""
 echo "=========================================="
 SUMMARY_MSG="  Обновление завершено ($APPLIED файлов"
-[ "$REMOVED" -gt 0 ] && SUMMARY_MSG="$SUMMARY_MSG, $REMOVED удалено"
+[ "$REMOVED" -gt 0 ] && SUMMARY_MSG="$SUMMARY_MSG, $REMOVED устаревших перенесено в резервную копию"
 SUMMARY_MSG="$SUMMARY_MSG)"
 echo "$SUMMARY_MSG"
 if [ "${AUTHOR_SKIPPED:-0}" -gt 0 ]; then
@@ -5623,13 +8362,56 @@ if [ "${AUTHOR_SKIPPED:-0}" -gt 0 ]; then
     echo "    Синхронизация — через promote-скрипты, либо вручную после git push."
 fi
 report_author_skip_summary
+report_replaced_hooks_summary
+report_replaced_skills_summary
+report_secret_scan_gap_summary
 echo "=========================================="
 echo ""
 echo "Перезапустите Claude Code для применения обновлений в memory/."
 
-# issue #226: остальная доставка (memory/hooks/skills, repair-pass, коммит) уже
-# выполнена выше независимо от конфликта — теперь сообщаем и выходим с ошибкой,
-# чтобы CI/скрипты-обёртки увидели неуспех, а пилот — список файлов на разрешение.
+# issue #1280 (WP-561 Phase 46 tail, 22.10): update.sh never commits its own
+# delivery into the governance repo (it only copies files there -- see the
+# backfill_* functions above) -- that commit is always a separate, later
+# action by the pilot or an agent on their behalf. When the canonical
+# checkout is frozen (WP-520, default on), that later `git commit` is exactly
+# the direct write the freeze gate exists to block, with no WP to bind it to
+# (community report, issue #1280; peer-session 2026-10-22-17, Claude+Kimi+
+# Codex). `update-delivery` is now an allowed housekeeping reason (same
+# closed whitelist as day/week/month-close, session-open-gate.sh).
+# The hint stages only what this run delivers into the governance repo
+# (backfill_* write scripts/ and .githooks/), never `git add -A`, which would
+# also sweep the operator's unrelated edits (issue #1280 follow-up). No
+# --canonical-owner: the housekeeping branch of session-guard.sh exits before
+# it is read, and no exclusive-owner refusal exists there.
+GOVERNANCE_REPO_FOR_DELIVERY_HINT=$(effective_governance_repo 2>/dev/null) || GOVERNANCE_REPO_FOR_DELIVERY_HINT=""
+if [ -n "$GOVERNANCE_REPO_FOR_DELIVERY_HINT" ]; then
+    GOVERNANCE_DIR_FOR_DELIVERY_HINT="$WORKSPACE_DIR/$GOVERNANCE_REPO_FOR_DELIVERY_HINT"
+    if [ -d "$GOVERNANCE_DIR_FOR_DELIVERY_HINT/.git" ]; then
+        echo ""
+        echo "Если $GOVERNANCE_REPO_FOR_DELIVERY_HINT нужно закоммитить (канонический чекаут может быть заморожен, WP-520):"
+        # The path to session-guard.sh is from the JUST UPDATED template ($SCRIPT_DIR/scripts),
+        # not from the governance repo: update.sh does not deliver session-guard.sh there, and the hint
+        # with the governance path fails on a community install right away (issue #1280, a finding from
+        # a live review on 25.10). --agent is expanded in the operator's session, not when
+        # update.sh runs: the line is printed with an escaped \${IWE_AGENT...}, otherwise
+        # a run from a regular terminal would bake in a foreign/empty name (peer finding WP-7 Phase 259).
+        # the open-gate guard matches only semaphores of the form ${IWE_AGENT}-*.open.
+        DELIVERY_PATHS_FOR_HINT="scripts"
+        # Only when git already tracks it: an untracked or ignored .githooks/
+        # makes `git add`/`git commit -- .githooks` fail and stops the chain.
+        [ -n "$(git -C "$GOVERNANCE_DIR_FOR_DELIVERY_HINT" ls-files -- .githooks 2>/dev/null)" ] \
+            && DELIVERY_PATHS_FOR_HINT="scripts .githooks"
+        echo "  bash \"$SCRIPT_DIR/scripts/session-guard.sh\" open --housekeeping update-delivery --agent \"\${IWE_AGENT:-claude-code}\""
+        echo "  (cd \"$GOVERNANCE_DIR_FOR_DELIVERY_HINT\" && git add -- $DELIVERY_PATHS_FOR_HINT && git diff --cached --name-only && git commit -m \"chore: sync template update\" -- $DELIVERY_PATHS_FOR_HINT)"
+        echo "  bash \"$SCRIPT_DIR/scripts/session-guard.sh\" close --housekeeping update-delivery --agent \"\${IWE_AGENT:-claude-code}\""
+        echo "  Стейджатся только пути доставки ($DELIVERY_PATHS_FOR_HINT); остальные незакоммиченные правки в $GOVERNANCE_REPO_FOR_DELIVERY_HINT останутся как были."
+        echo "  Важно: open, commit и close выполняй внутри ОДНОЙ сессии агента — страж привязывает семафор к её harness_session_id; open из обычного терминала с последующим commit из сессии агента пропущен не будет (issue #1280)."
+    fi
+fi
+
+# issue #226: the rest of the delivery (memory/hooks/skills, repair-pass, commit) has already been
+# done above regardless of the conflict — now we report and exit with an error,
+# so that CI/wrapper scripts see the failure, and the pilot sees the list of files to resolve.
 if $CLAUDE_CONFLICT_DETECTED; then
     echo ""
     echo "⚠ CLAUDE.md содержит неразрешённые конфликты слияния в:"
@@ -5637,9 +8419,9 @@ if $CLAUDE_CONFLICT_DETECTED; then
     echo "  Разрешите их вручную (маркеры <<<<<<< / ======= / >>>>>>>) и закоммитьте отдельно."
 fi
 
-# issue #336: отдельный случай — не конфликт (нет маркеров), файл не тронут
-# из-за отсутствующего базового файла для слияния. Разное сообщение не путает
-# пилота поиском несуществующих <<<<<<< маркеров.
+# issue #336: a separate case — not a conflict (no markers), the file is not touched
+# because of a missing base file for the merge. A different message does not mislead
+# the pilot into searching for nonexistent <<<<<<< markers.
 if [ "${#CLAUDE_BASE_MISSING_FILES[@]}" -gt 0 ]; then
     echo ""
     echo "⚠ CLAUDE.md не тронут (нет базового файла для слияния) в:"
@@ -5669,5 +8451,14 @@ if $CLAUDE_CONFLICT_DETECTED || [ "${#CLAUDE_BASE_MISSING_FILES[@]}" -gt 0 ] || 
     exit "$EXIT_CONFLICT"
 fi
 
+# WP-7 F267 stage 1: refresh the record of what this installation has (programs, gateway,
+# backup target) after the files are in place. Best effort: never changes the update result.
+if [ -f "$SCRIPT_DIR/scripts/iwe-capabilities.sh" ]; then
+    bash "$SCRIPT_DIR/scripts/iwe-capabilities.sh" probe --announce \
+        || echo "  ⚠ iwe-capabilities.sh не записал состояние (не критично). Повторить: bash $SCRIPT_DIR/scripts/iwe-capabilities.sh probe"
+fi
+
 finish_update_transaction
 exit_clean
+
+# --- end of update.sh ---

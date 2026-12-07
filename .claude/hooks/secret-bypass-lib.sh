@@ -19,7 +19,7 @@ for secret_bypass_candidate in /opt/homebrew/bin/jq /usr/local/bin/jq /usr/bin/j
   fi
 done
 # 2026-08-25: none of the hardcoded FHS paths above exist on NixOS hosts
-# (tsekh-1) - jq and python3 live under /run/current-system/sw/bin there,
+# (e.g. a pilot's remote server) - jq and python3 live under /run/current-system/sw/bin there,
 # not under /usr or /opt/homebrew. The hardcoded loop stayed as the fast
 # common-case path; this PATH-based fallback covers NixOS and any other
 # layout without hardcoding one more absolute path per host.
@@ -186,7 +186,7 @@ secret_path_bypass_check() {
     SECRET_BYPASS_REASON="canonical path validator unavailable"
     return 2
   }
-  if ! "$SECRET_BYPASS_PYTHON" -c '
+  if ! "$SECRET_BYPASS_PYTHON" -I -c '
 import os
 import stat
 import sys
@@ -260,7 +260,7 @@ secret_bypass_audit_append() {
   # redirecting the audit between shell-level checks and the write.
   local log_file="$1" record="$2"
   [ -x "$SECRET_BYPASS_PYTHON" ] || return 1
-  if ! printf '%s' "$record" | "$SECRET_BYPASS_PYTHON" -c '
+  if ! printf '%s' "$record" | "$SECRET_BYPASS_PYTHON" -I -c '
 import fcntl
 import json
 import os
@@ -396,7 +396,7 @@ secret_bypass_emit_alert() {
   # shellcheck disable=SC2016
   if ! alert_json=$("$SECRET_BYPASS_JQ" -n --arg message "$notice" '{systemMessage:$message}') \
     || [ -z "$alert_json" ] \
-    || ! printf '%s' "$alert_json" | "$SECRET_BYPASS_PYTHON" -c '
+    || ! printf '%s' "$alert_json" | "$SECRET_BYPASS_PYTHON" -I -c '
 import json
 import sys
 

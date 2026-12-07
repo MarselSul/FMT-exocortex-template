@@ -14,6 +14,10 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = sys.argv[1] if len(sys.argv) > 1 else os.path.normpath(os.path.join(HERE, "..", "..", "..", "bin", "guarded-rm"))
+BASH = os.environ.get("GRM_BASH")
+if os.name == "nt" and not BASH:
+    sys.exit("GRM_BASH must point to Git Bash when using native Windows Python")
+BASH = BASH or "bash"
 
 
 def posix(path):
@@ -50,17 +54,19 @@ class Workspace:
     def make(self, *parts):
         path = os.path.join(*parts)
         os.makedirs(path, exist_ok=True)
-        with open(os.path.join(path, "f.txt"), "w") as f:
+        with open(os.path.join(path, "f.txt"), "w", encoding="utf-8") as f:
             f.write("x")
         return path
 
-    def run(self, *args, shell=None):
+    def run(self, *args, shell=None, cwd=None):
         if shell:
-            cmd = ["bash", "-c", shell]
+            cmd = [BASH, "-c", shell]
         else:
-            cmd = ["bash", self.script, *args]
+            cmd = [BASH, posix(self.script), *args]
         env = dict(os.environ, GRM=posix(self.script))
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, cwd=cwd
+        )
         return proc.returncode, proc.stderr.strip()
 
     def close(self):
@@ -78,7 +84,7 @@ def main():
 
     w = Workspace()
     try:
-        # --- разрешено ---
+        # --- allowed ---
         a = w.make(w.allowed, "a")
         code, err = w.run("-rf", mixed(a))
         check("цель внутри корня, форма C:/…", code == 0 and not os.path.exists(a), err)
@@ -115,10 +121,36 @@ def main():
             code, err = w.run("-rf", mixed(up).upper())
             check("другой регистр пути на Windows", code == 0 and not os.path.exists(up), err)
 
+            def short_path(path):
+                return subprocess.run(
+                    [BASH, "-c", 'cygpath -m -s -- "$1"', "cygpath", posix(path)],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace"
+                )
+
+            short_ws = short_path(w.ws)
+            has_alias = short_ws.returncode == 0 and short_ws.stdout.strip().lower() != mixed(w.ws).lower()
+            check("Windows runner предоставляет короткое имя 8.3", has_alias, short_ws.stderr.strip())
+            if has_alias:
+                alias_root = short_ws.stdout.strip() + "/.claude/worktrees"
+                alias_target = w.make(w.ws, ".claude", "worktrees", "short-alias")
+                code, err = w.run("-rf", alias_root + "/short-alias")
+                check("короткий путь 8.3 внутри разрешённого корня", code == 0 and not os.path.exists(alias_target), err)
+
+                code, err = w.run("-rf", alias_root + "/absent-short-alias")
+                check("несуществующая цель после короткого предка", code == 0, err)
+
+                short_outside = short_path(w.outside)
+                outside_alias = w.make(w.outside, "short-outside")
+                outside_name = short_outside.stdout.strip() + "/short-outside"
+                code, err = w.run("-rf", outside_name)
+                check("короткий путь 8.3 вне разрешённых корней",
+                      short_outside.returncode == 0 and code == 1 and os.path.exists(outside_alias)
+                      and "вне разрешённых" in err, err or short_outside.stderr.strip())
+
         code, err = w.run("-rf")
         check("без целей — ничего не делает", code == 0, err)
 
-        # --- отказ, ничего не удалено ---
+        # --- refusal, nothing deleted ---
         o = w.make(w.outside, "o")
         code, err = w.run("-rf", mixed(o))
         check("цель вне корней", code == 1 and os.path.exists(o) and "вне разрешённых" in err, err)
@@ -126,6 +158,22 @@ def main():
         keep = w.make(w.allowed, "keep")
         code, err = w.run("-rf", mixed(keep), mixed(o))
         check("одна цель внутри, одна вне — не удалено ничего", code == 1 and os.path.exists(keep) and os.path.exists(o), err)
+
+        # BSD rm treats a dash-prefixed argument after the first target as a
+        # filename. The guard must validate it even though it looks like an option.
+        before_dash = w.make(w.allowed, "before-dash")
+        sentinel = os.path.join(w.outside, "-outside-sentinel")
+        sentinel_bytes = b"outside-root-sentinel\x00"
+        with open(sentinel, "wb") as f:
+            f.write(sentinel_bytes)
+        code, err = w.run("-rf", mixed(before_dash), os.path.basename(sentinel), cwd=w.outside)
+        sentinel_unchanged = False
+        if os.path.isfile(sentinel):
+            with open(sentinel, "rb") as f:
+                sentinel_unchanged = f.read() == sentinel_bytes
+        check("цель с дефисом после первой цели — отказ до rm",
+              code == 1 and os.path.exists(before_dash) and sentinel_unchanged
+              and "вне разрешённых" in err, err)
 
         code, err = w.run("-rf", mixed(w.allowed))
         check("сам корень", code == 1 and os.path.exists(w.allowed) and "сам разрешённый корень" in err, err)
@@ -153,7 +201,7 @@ def main():
         check("относительная цель вне корней (текущий каталог)", code == 1, err)
 
         link = os.path.join(w.allowed, "link")
-        subprocess.run(["bash", "-c", f'ln -s "{posix(w.outside)}" "{posix(link)}"'], capture_output=True)
+        subprocess.run([BASH, "-c", f'ln -s "{posix(w.outside)}" "{posix(link)}"'], capture_output=True)
         if os.path.islink(link):
             code, err = w.run("-rf", mixed(link))
             check("ссылка внутри корня на каталог снаружи", code == 1 and os.path.exists(o), err)
@@ -173,22 +221,22 @@ def main():
                 check("сама junction наружу (Windows)", code == 1 and os.path.exists(o), err)
                 subprocess.run(["cmd", "/c", "rmdir", junction], capture_output=True)
             else:
-                results.append("пропуск: mklink /J не создал junction — случай не проверен")
+                check("Windows junction доступна для проверки", False, "mklink /J не создал junction")
 
-        # --- сбой внешних программ: отказ, ничего не удалено (рецензия Codex, круг 1) ---
+        # --- external program failure: refusal, nothing deleted (Codex review, round 1) ---
         def faulty(tool, fail_from=1):
             """Подделка tool: с вызова номер fail_from выходит с кодом 3, до того — настоящий tool."""
             fake = tempfile.mkdtemp(prefix="grm-fake-")
             counter = posix(os.path.join(fake, "count"))
-            real_tool = subprocess.run(["bash", "-c", f"command -v {tool}"], capture_output=True, text=True).stdout.strip()
-            with open(os.path.join(fake, tool), "w", newline="\n") as f:
+            real_tool = subprocess.run([BASH, "-c", f"command -v {tool}"], capture_output=True, text=True).stdout.strip()
+            with open(os.path.join(fake, tool), "w", newline="\n", encoding="utf-8") as f:
                 f.write(f'#!/bin/sh\nn=$(cat "{counter}" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{counter}"\n'
                         f'if [ "$n" -ge {fail_from} ]; then exit 3; fi\nexec "{real_tool}" "$@"\n')
             os.chmod(os.path.join(fake, tool), 0o755)
             return fake
 
         def run_with(fake, victim):
-            return subprocess.run(["bash", "-c", f'PATH="{posix(fake)}:$PATH"; bash "{posix(w.script)}" -rf "{posix(victim)}"'],
+            return subprocess.run([BASH, "-c", f'PATH="{posix(fake)}:$PATH"; bash "{posix(w.script)}" -rf "{posix(victim)}"'],
                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
 
         tools = ("cygpath", "tr", "dirname") if os.name == "nt" else ("dirname",)
@@ -200,8 +248,8 @@ def main():
                   and "ничего не удалено" in proc.stderr, proc.stderr.strip())
             shutil.rmtree(fake, ignore_errors=True)
 
-        # Сбой на второй записи реестра, когда первая уже принята (класс дефекта из рецензии Codex, круг 1:
-        # там падал sed на строке {WORKSPACE}/..., а уже принятого корня хватало для удаления).
+        # Failure on the second registry entry when the first is already accepted (defect class from the Codex review, round 1:
+        # sed failed there on the line {WORKSPACE}/..., while the already accepted root was enough for deletion).
         if os.name == "nt":
             fake = faulty("cygpath", fail_from=2)
             victim = w.make(w.allowed, "victim-second-entry")
@@ -210,7 +258,7 @@ def main():
                   proc.returncode != 0 and os.path.exists(victim) and "ничего не удалено" in proc.stderr, proc.stderr.strip())
             shutil.rmtree(fake, ignore_errors=True)
 
-        # --- реестр ---
+        # --- registry ---
         w.registry("")
         code, err = w.run("-rf", mixed(keep))
         check("пустой реестр", code == 1 and os.path.exists(keep) and "пуст" in err, err)
@@ -233,13 +281,13 @@ def main():
         # root has two components used to refuse the temp-dir tokens themselves. ---
         if os.name != "nt":
             stub = tempfile.mkdtemp(prefix="dg-realpath-")
-            with open(os.path.join(stub, "realpath"), "w", newline="\n") as f:
+            with open(os.path.join(stub, "realpath"), "w", newline="\n", encoding="utf-8") as f:
                 f.write('#!/bin/sh\nfor a; do last="$a"; done\nprintf "%s\\n" "$last"\n')
             os.chmod(os.path.join(stub, "realpath"), 0o755)
             env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"])
 
             def run_linux(*args, extra_env=None):
-                proc = subprocess.run(["bash", w.script, *args], capture_output=True, text=True, encoding="utf-8",
+                proc = subprocess.run([BASH, w.script, *args], capture_output=True, text=True, encoding="utf-8",
                                       errors="replace", env=dict(env, **(extra_env or {})))
                 return proc.returncode, proc.stderr.strip()
 
@@ -255,6 +303,15 @@ def main():
             check("{TMPDIR}=/tmp: цель внутри удаляется", code == 0 and not os.path.exists(inside), err)
             code, err = run_linux("-rf", "/tmp/dg-guarded-rm-absent-target", extra_env={"TMPDIR": "/"})
             check("{TMPDIR}=/ — корень ФС в реестре: отказ", code == 1 and "корень файловой системы" in err, err)
+            # WP-529 Ф270, RT2-2 of the rc.2 red team: the caller's TMPDIR made any folder a root
+            # (`TMPDIR=$HOME guarded-rm -rf "$HOME/IWE"`). Outside system temp locations it is skipped.
+            w.registry("{TMP}\n{TMPDIR}\n")
+            for hostile in ("/opt/dg-hostile-tmp", "/home/dg-hostile-user"):
+                code, err = run_linux("-rf", hostile + "/IWE", extra_env={"TMPDIR": hostile})
+                check(f"{{TMPDIR}}={hostile} — не временный каталог: отказ",
+                      code == 1 and "не системный временный каталог" in err and "вне разрешённых" in err, err)
+            code, err = run_linux("-rf", "/var/tmp/dg-guarded-rm-absent-target", extra_env={"TMPDIR": "/var/tmp"})
+            check("{TMPDIR}=/var/tmp — системный временный каталог: принят", code == 0, err)
             shutil.rmtree(stub, ignore_errors=True)
     finally:
         w.close()

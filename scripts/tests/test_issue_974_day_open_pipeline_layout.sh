@@ -34,8 +34,9 @@
 #   G  early refusals (C and E layouts, an invalid IWE_ROOT) notify like a late abort does,
 #      stay silent without a token and under --probe; the hint names the source of the root
 #   H  issue #983 as reported: nothing but IWE_SCRIPTS in the environment, no model gateway,
-#      the strategist's two calls (the pipeline as is, then --scaffold-only), a governance repo
-#      with history; everything the pipeline reads or writes belongs to the governance repo
+#      the pipeline as is, then by hand with --scaffold-only (the strategist no longer retries with it,
+#      issue #1346), a governance repo with history; everything the pipeline reads or writes belongs
+#      to the governance repo
 #   I  a gateway that passes both probes but whose fill fails hard or leaves PENDING sections:
 #      the real pipeline preserves the scaffold, returns failure, and cannot push a false plan
 #   S  static guard on both copies of the pipeline: no executable path built from $DS_STRATEGY
@@ -110,13 +111,16 @@ out=""; body=""; url=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) out="$2"; shift 2 ;;
-        -d) body="$2"; shift 2 ;;
+        -d) case "$2" in \{*) body="$2" ;; esac; shift 2 ;;
+        --data-urlencode) case "$2" in text=*) text="${2#text=}" ;; esac; shift 2 ;;
         -w|-X|-H|-m) shift 2 ;;
         http*) url="$1"; shift ;;
         *) shift ;;
     esac
 done
 printf '%s\n' "$url" > "$CURL_LOG_DIR/call-$$.url"
+# iwe-notify sends the text url-encoded, not as a JSON body: record it the same way.
+[ -n "$body" ] || body=$(printf '%s' "$text" | "$REAL_PYTHON3" -c 'import json, sys; print(json.dumps({"text": sys.stdin.read()}, ensure_ascii=False))')
 printf '%s' "$body" > "$CURL_LOG_DIR/call-$$.json"
 if [ -n "$out" ]; then
     printf '{"ok":true}' > "$out"
@@ -499,7 +503,7 @@ governance_before=$(git -C "$H/ws/DS-strategy" status --porcelain --untracked-fi
 run_pipeline scaffold "$H/ws" "$SCRIPT_H" "$H/call2.txt"
 rc2=$?
 if [ "$rc1" -eq 9 ] && has "$H/call1.txt" "LLM gateway is not configured"; then
-    ok "H: первый вызов отказывает «шлюз не задан» с кодом 9 — по нему strategist.sh повторяет с --scaffold-only"
+    ok "H: первый вызов отказывает «шлюз не задан» с кодом 9 — по нему strategist.sh выключает утренний план (issue #1346)"
 else
     bad "H: первый вызов: rc=$rc1, ожидалось 9 и «LLM gateway is not configured»: $(tail -2 "$H/call1.txt" | tr '\n' ' ')"
 fi
@@ -753,7 +757,7 @@ else
 fi
 
 # ---------------------------------------------------------------- case L
-echo "== L: реальный morning + pipeline без шлюза шлют одну итоговую тревогу"
+echo "== L: реальный morning + pipeline без шлюза шлют одно итоговое сообщение «план выключен» (issue #1346)"
 L="$TMP/l"
 build_skeleton "$L/ws"
 build_working_governance "$L/ws/DS-strategy" "$L/remote.git"
@@ -771,9 +775,11 @@ env -i HOME="$L_HOME" PATH="$STUBS_TG:$STUBS:$PATH" TMPDIR="$TMPDIR" PYTHONDONTW
 rc=$?
 draft="$L/ws/.tmp/day-open-scaffold/DayPlan $DATE.md"
 messages=$(tg_text "$L/tg")
-if [ "$rc" -eq 0 ] && [ -f "$draft" ] \
+# issue #1346: no --scaffold-only retry from the strategist any more, so no local draft either
+if [ "$rc" -eq 0 ] && [ ! -e "$draft" ] \
    && [ "$(tg_calls "$L/tg")" -eq 1 ] \
    && [[ "$messages" == *"План дня не собран"* ]] \
+   && [[ "$messages" == *"Это сообщение больше не повторится."* ]] \
    && [[ "$messages" != *"Day Open pipeline started"* ]] \
    && [[ "$messages" != *"Day Open pipeline aborted"* ]]; then
     ok "L: первый утренний запуск передал ровно одну итоговую тревогу без промежуточного шума"
@@ -833,7 +839,7 @@ else
 fi
 env -i HOME="$M_HOME" PATH="$M/stubs:$STUBS:$PATH" TMPDIR="$TMPDIR" \
     IWE_ROOT="$M/ws" IWE_SCRIPTS="$M/ws/FMT-exocortex-template/scripts" \
-    IWE_GOVERNANCE_REPO=DS-strategy \
+    IWE_GOVERNANCE_REPO=DS-strategy DAY_OPEN_FORCE_STRATEGY_DAY=1 \
     "$BASH" "$M/ws/FMT-exocortex-template/scripts/day-open-scaffold.sh" "$DATE" \
     > "$M/standalone-scaffold.txt" 2>&1
 if [ -f "$incident" ]; then

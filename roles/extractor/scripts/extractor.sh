@@ -1,25 +1,25 @@
 #!/bin/bash
 # Knowledge Extractor Agent Runner
-# Запускает Claude Code с заданным процессом KE
+# Runs Claude Code with the given KE process
 #
-# Использование:
-#   extractor.sh inbox-check     # headless: обработка inbox (launchd)
-#   extractor.sh audit           # headless: аудит Pack'ов
-#   extractor.sh audit-scheduled <pack>  # headless: аудит одного Pack'а (месячная ротация)
+# Usage:
+#   extractor.sh inbox-check     # headless: process inbox (launchd)
+#   extractor.sh audit           # headless: audit Packs
+#   extractor.sh audit-scheduled <pack>  # headless: audit a single Pack (monthly rotation)
 #   extractor.sh session-close   # convenience wrapper
 #   extractor.sh on-demand       # convenience wrapper
 
 set -e
 
-# Конфигурация
-# WP-273 R5 fix (Round 5 Евгения): substituted runner живёт в .iwe-runtime/,
-# но prompts/ — read-only, должны браться из FMT через $IWE_TEMPLATE.
+# Configuration
+# WP-273 R5 fix (Round 5 of Evgeny): the substituted runner lives in .iwe-runtime/,
+# but prompts/ is read-only and must be taken from FMT via $IWE_TEMPLATE.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 
-# Guard: сырой файл в FMT-exocortex-template никогда не подставляет плейсхолдеры
-# (build-runtime.sh подставляет их только в собранную копию под .iwe-runtime/).
-# Запуск отсюда напрямую тихо создаёт директории с буквальным именем "{{HOME_DIR}}"
+# Guard: the raw file in FMT-exocortex-template never substitutes placeholders
+# (build-runtime.sh substitutes them only in the built copy under .iwe-runtime/).
+# Running from here directly silently creates directories with the literal name "{{HOME_DIR}}"
 # (bug-2026-07-02-home-dir-placeholder-literal-directory.md).
 case "$SCRIPT_DIR" in
     */FMT-exocortex-template/roles/extractor/scripts)
@@ -29,10 +29,10 @@ case "$SCRIPT_DIR" in
         ;;
 esac
 
-# WP-273 0.29.4 R6.1 fix (issue #271): runtime-резолв вместо build-time {{WORKSPACE_DIR}} — как в strategist.sh.
+# WP-273 0.29.4 R6.1 fix (issue #271): runtime resolve instead of build-time {{WORKSPACE_DIR}} — as in strategist.sh.
 WORKSPACE="${IWE_WORKSPACE:-$HOME/IWE}"
 
-# PROMPTS_DIR резолв: $IWE_TEMPLATE → standard FMT → relative (legacy)
+# PROMPTS_DIR resolve: $IWE_TEMPLATE -> standard FMT -> relative (legacy)
 if [ -n "${IWE_TEMPLATE:-}" ] && [ -d "$IWE_TEMPLATE/roles/extractor/prompts" ]; then
     PROMPTS_DIR="$IWE_TEMPLATE/roles/extractor/prompts"
 elif [ -d "$WORKSPACE/FMT-exocortex-template/roles/extractor/prompts" ]; then
@@ -53,21 +53,47 @@ elif [ -x "$HOME/.local/bin/claude" ]; then
 elif [ -x "$HOME/.npm-global/bin/claude" ]; then
     CLAUDE_PATH="$HOME/.npm-global/bin/claude"
 else
-    CLAUDE_PATH="{{CLAUDE_PATH}}"  # fallback: build-runtime должен был подставить
+    CLAUDE_PATH="{{CLAUDE_PATH}}"  # fallback: build-runtime should have substituted this
 fi
 ENV_FILE="$HOME/.config/aist/env"
 
-# AI CLI: переопределение через переменные окружения (см. strategist.sh)
+# AI CLI: override via environment variables (see strategist.sh)
 AI_CLI="${AI_CLI:-$CLAUDE_PATH}"
 AI_CLI_PROMPT_FLAG="${AI_CLI_PROMPT_FLAG:--p}"
 AI_CLI_EXTRA_FLAGS="${AI_CLI_EXTRA_FLAGS:---dangerously-skip-permissions --allowedTools Read,Write,Edit,Glob,Grep,Bash}"
 
-# AR.293: гейт проверяет эффективную программу ($AI_CLI), не литерал CLAUDE_PATH —
-# иначе override остаётся декоративным, когда claude физически отсутствует, но
-# AI_CLI указывает на реально установленную другую программу.
+# AR.293: the gate checks the effective program ($AI_CLI), not the CLAUDE_PATH literal —
+# otherwise the override stays decorative when claude is physically absent but
+# AI_CLI points to another actually installed program.
 if ! command -v "$AI_CLI" >/dev/null 2>&1 && [ ! -x "$AI_CLI" ]; then
     echo "[$(date '+%H:%M:%S')] ERROR: $AI_CLI CLI не найден (AI_CLI/CLAUDE_CLI_PATH/PATH/~/.local/bin/~/.npm-global/fallback='$AI_CLI')." >&2
     exit 127
+fi
+
+# issue #1116: under root, Claude Code refuses --dangerously-skip-permissions
+# outright ("cannot be used with root/sudo privileges for security reasons")
+# -- a hard, permanent incompatibility, not a transient failure. Left
+# unchecked, every scheduled run silently failed deep inside run_claude()
+# (only visible in the log) and still left an isolated worktree behind each
+# time. Checked here (covers audit/session-close/on-demand/git-diff-feed,
+# none of which override the flags) and again wherever a caller overrides
+# AI_CLI_EXTRA_FLAGS locally, before it creates a worktree -- see
+# run_inbox_check_isolated().
+assert_ai_cli_root_compat() {  # <flags>
+    local flags="${1:-}"
+    # IWE_EXTRACTOR_TEST_EUID: test-only override (EUID is bash-readonly, so a
+    # test harness cannot simulate root without it); unset in every real run.
+    local uid="${IWE_EXTRACTOR_TEST_EUID:-${EUID:-$(id -u)}}"
+    [ "$uid" -eq 0 ] || return 0
+    if printf '%s\n' "$flags" | grep -Eq '(^|[[:space:]])--dangerously-skip-permissions([[:space:]]|$)'; then
+        echo "[$(date '+%H:%M:%S')] ERROR: запуск от root несовместим с --dangerously-skip-permissions (AI CLI откажет на каждом вызове). Снимите флаг (AI_CLI_EXTRA_FLAGS/IWE_EXTRACTOR_INBOX_AI_FLAGS) или запускайте не от root." >&2
+        return 1
+    fi
+    return 0
+}
+
+if ! assert_ai_cli_root_compat "$AI_CLI_EXTRA_FLAGS"; then
+    exit 1
 fi
 
 # issue #17: load NOTIFY_SH_PATH from params.yaml if not already set in environment
@@ -79,12 +105,42 @@ if [ -z "${NOTIFY_SH_PATH:-}" ]; then
     fi
 fi
 
-# Создаём папку для логов
+# Create the log folder
 mkdir -p "$LOG_DIR"
 
 DATE=$(date +%Y-%m-%d)
 HOUR=$(date +%H)
 LOG_FILE="$LOG_DIR/$DATE.log"
+
+# Issue #1006: macOS (no coreutils) and launchd have no timeout(1); a bare `timeout 20 git fetch`
+# was "command not found" and the fetch was silently skipped. Same perl polyfill as
+# scripts/active-wp-sweep.sh and strategist.sh.
+if ! command -v timeout >/dev/null 2>&1; then
+    timeout() {
+        local duration="$1"; shift
+        perl -e '
+            my $timeout = shift @ARGV;
+            my $timed_out = 0;
+            my $pid = fork();
+            if ($pid == 0) { exec @ARGV; die "exec failed: $!"; }
+            eval {
+                local $SIG{ALRM} = sub { $timed_out = 1; die "timeout\n"; };
+                alarm $timeout;
+                waitpid($pid, 0);
+                alarm 0;
+            };
+            if ($timed_out) {
+                kill "TERM", $pid;
+                select(undef, undef, undef, 0.5);
+                kill "KILL", $pid;
+                waitpid($pid, 0);
+                exit 124;
+            }
+            # A child ended by a signal reports 128+signal, like the shell does.
+            exit(($? & 127) ? 128 + ($? & 127) : ($? >> 8));
+        ' "$duration" "$@"
+    }
+fi
 
 log() {
     # `|| true`: a transient failure writing $LOG_FILE (seen live: macOS
@@ -112,7 +168,7 @@ notify() {
 
 notify_telegram() {
     local scenario="$1"
-    # WP-273 R5 fix: notify.sh — read-only из FMT (не substituted, нет плейсхолдеров).
+    # WP-273 R5 fix: notify.sh — read-only from FMT (not substituted, no placeholders).
     # Resolution order: $IWE_TEMPLATE → standard FMT path → runtime fallback (legacy).
     local notify_script
     if [ -n "${IWE_TEMPLATE:-}" ] && [ -f "$IWE_TEMPLATE/roles/synchronizer/scripts/notify.sh" ]; then
@@ -129,7 +185,7 @@ notify_telegram() {
     fi
 }
 
-# Загрузка переменных окружения
+# Load environment variables
 load_env() {
     # An explicit CLAUDE_CODE_OAUTH_TOKEN (launchd plist, shell) beats ENV_FILE too.
     local explicit_token="${CLAUDE_CODE_OAUTH_TOKEN:-}"
@@ -146,7 +202,7 @@ load_env() {
     prefer_subscription_over_proxy
 }
 
-# WP-5 Ф46: the subscription token lives in its own 600-mode file, not in
+# WP-5 Phase 46: the subscription token lives in its own 600-mode file, not in
 # ENV_FILE. First non-empty source wins; an explicit env var (launchd plist,
 # shell) beats both files:
 #   ~/.secrets/claude_code_oauth_token  raw token, written by scripts/connect.sh
@@ -188,7 +244,7 @@ load_claude_subscription_token() {
 # A subscription token must reach the vendor API directly. ENV_FILE may carry a
 # proxy (ANTHROPIC_BASE_URL) and load_env sources it AFTER any wrapper already
 # dropped it, so the client sent the token to the proxy: 401 "Invalid or expired
-# token" (tsekh-1, 2026-09-21). That proxy also drops the `tools` array, so it
+# token" (a pilot's remote host, 2026-09-21). That proxy also drops the `tools` array, so it
 # cannot serve headless tool-use at all. Auth policy: a connected subscription
 # wins over proxy/API-key env; IWE_EXTRACTOR_USE_API_ENV=1 opts out for a
 # deliberate custom gateway and then withholds the subscription token from it.
@@ -220,7 +276,7 @@ ai_cli_is_claude() {
     [ "$resolved" = "$CLAUDE_PATH" ] || [ "$resolved" -ef "$CLAUDE_PATH" ]
 }
 
-# WP-5 Ф46: preflight before any headless run. `claude auth status` is the
+# WP-5 Phase 46: preflight before any headless run. `claude auth status` is the
 # vendor's own answer to "is any login configured?" (env token, API key,
 # keychain on macOS, credentials file) — no API call, exit 1 when nothing is
 # set up. Without it an unauthenticated run dies deep inside run_claude with a
@@ -247,9 +303,9 @@ run_claude() {
         exit 1
     fi
 
-    # WP-273 0.29.6 R6.1** escape: build-runtime НЕ должен подменять плейсхолдеры
-    # в sed-выражениях этого runner'а (иначе runner после build ищет values вместо
-    # placeholders в промптах). Собираем двойно-фигурные токены через bash-конкатенацию.
+    # WP-273 0.29.6 R6.1** escape: build-runtime must NOT substitute placeholders
+    # in the sed expressions of this runner (otherwise after build the runner looks for values instead of
+    # placeholders in prompts). Build the double-brace tokens via bash concatenation.
     local prompt
     local _gov_repo="${IWE_GOVERNANCE_REPO:-DS-strategy}"
     local _ws="${IWE_WORKSPACE:-$HOME/IWE}"
@@ -261,7 +317,7 @@ run_claude() {
         -e "s|${_o}GITHUB_USER${_c}|$_gh_user|g" \
         "$command_path")
 
-    # Добавить extra args к промпту
+    # Add extra args to the prompt
     if [ -n "$extra_args" ]; then
         prompt="$prompt
 
@@ -275,12 +331,12 @@ $extra_args"
 
     cd "$WORKSPACE"
 
-    # Запуск AI CLI с промптом
+    # Run the AI CLI with the prompt
     if ! "$AI_CLI" $AI_CLI_EXTRA_FLAGS \
         $AI_CLI_PROMPT_FLAG "$prompt" \
         >> "$LOG_FILE" 2>&1; then
         log "ERROR: AI CLI failed for $command_file"
-        # WP-5 Ф46: an expired/revoked subscription token is the most likely
+        # WP-5 Phase 46: an expired/revoked subscription token is the most likely
         # cause (TTL is undocumented, seen live) and would otherwise drown in
         # the generic failure above. Live wording of the CLI error:
         # "Failed to authenticate. API Error: 401 OAuth access token is invalid."
@@ -293,7 +349,7 @@ $extra_args"
 
     log "AI CLI finished: $command_file"
 
-    # Commit + push changes (отчёты, помеченные captures)
+    # Commit + push changes (reports, marked captures)
     local strategy_dir="$WORKSPACE/${IWE_GOVERNANCE_REPO:-DS-strategy}"
 
     if git -C "$strategy_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -537,7 +593,7 @@ prefilter_changed_reports() {
     done < <(git -C "$strategy_dir" ls-files --modified --others --exclude-standard -z -- inbox/extraction-reports/)
 }
 
-# WP-5 Ф48 follow-up (found live 02.09 on the first real test run after the
+# WP-5 Phase 48 follow-up (found live 02.09 on the first real test run after the
 # origin/main-alignment fix above): the shared pre-commit hook's Scope gate
 # (session-guard.sh pre-commit-check) refuses any new/modified path that
 # isn't registered under an active session semaphore. This was invisible
@@ -551,10 +607,32 @@ prefilter_changed_reports() {
 # plain strings from `git diff --cached --name-only`), so it stays valid
 # through publish_commit's own cherry-pick in a separate disposable worktree
 # -- close only after publish, not right after the local commit.
+# issue #928: on a plain FMT-exocortex-template install (not the author's
+# own IWE_SCRIPTS layout), session-guard.sh lives under IWE_TEMPLATE/scripts,
+# not $HOME/IWE/scripts -- the old single-fallback lookup silently returned 1
+# with no indication of which path it even tried. Shared by both guard
+# wrappers below so a resolution fix lands in one place.
+resolve_tool_path() {  # <script-name>
+    local name="$1" candidate
+    for candidate in \
+        "${IWE_SCRIPTS:-}/$name" \
+        "${IWE_TEMPLATE:-}/scripts/$name" \
+        "$HOME/IWE/scripts/$name"
+    do
+        [ -n "$candidate" ] || continue
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    log "WARN: $name not found or not executable; tried: ${IWE_SCRIPTS:-<unset>}/$name, ${IWE_TEMPLATE:-<unset>}/scripts/$name, $HOME/IWE/scripts/$name"
+    return 1
+}
+
 extractor_scope_open_and_note() {  # <strategy_dir> <agent> <reason> <changed-paths (newline-separated, repo-relative)>
     local strategy_dir="$1" agent="$2" reason="$3" changed_paths="$4"
-    local guard="${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-guard.sh"
-    [ -x "$guard" ] || return 1
+    local guard
+    guard=$(resolve_tool_path session-guard.sh) || return 1
     bash "$guard" open --housekeeping "$reason" --agent "$agent" --canonical-owner "$reason" >> "$LOG_FILE" 2>&1 || return 1
     local rel
     while IFS= read -r rel; do
@@ -567,8 +645,8 @@ extractor_scope_open_and_note() {  # <strategy_dir> <agent> <reason> <changed-pa
 
 extractor_scope_close() {  # <strategy_dir> <agent> <reason>
     local strategy_dir="$1" agent="$2" reason="$3"
-    local guard="${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-guard.sh"
-    [ -x "$guard" ] || return 0
+    local guard
+    guard=$(resolve_tool_path session-guard.sh) || return 0
     bash "$guard" close --housekeeping "$reason" --agent "$agent" >> "$LOG_FILE" 2>&1
 }
 
@@ -591,11 +669,59 @@ resolve_governance_branch() {
         printf '%s\n' "${ref#origin/}"
         return 0
     fi
+    # #1433: a repo created via `git init` + `gh repo create --push` has no
+    # origin/HEAD. An isolated worktree then sits on its throwaway
+    # extractor/* branch, whose upstream is the governance branch.
+    # Read the tracked ref from config, not `<remote>/<branch>` text: a remote
+    # name may itself contain `/`.
+    local cur merge
+    if cur=$(git -C "$repo" symbolic-ref --short -q HEAD 2>/dev/null) \
+        && merge=$(git -C "$repo" config --get "branch.$cur.merge" 2>/dev/null) \
+        && [ "$(git -C "$repo" config --get "branch.$cur.remote" 2>/dev/null)" != "." ]; then
+        ref="${merge#refs/heads/}"
+        case "$ref" in
+            ''|extractor/*) ;;
+            *) printf '%s\n' "$ref"; return 0 ;;
+        esac
+    fi
+    # A throwaway extractor/* branch is never the governance branch.
     if ref=$(git -C "$repo" branch --show-current 2>/dev/null) && [ -n "$ref" ]; then
-        printf '%s\n' "$ref"
-        return 0
+        case "$ref" in
+            extractor/*) ;;
+            *) printf '%s\n' "$ref"; return 0 ;;
+        esac
     fi
     printf '%s\n' "main"
+}
+
+# #1433: the publish gate comes from the canonical governance repo. update.sh
+# delivers the gate there (possibly uncommitted), next to the canonical
+# ds-publish.sh the gate always runs; an isolated worktree checked out from
+# origin/main may still hold an older gate without --branch support.
+# Prints the path; empty when neither copy exists.
+resolve_publish_gate() {  # <strategy_dir>
+    local strategy_dir="$1" gate
+    for gate in "${IWE_ROOT:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}/scripts/lib/publish-gate.sh" \
+                "$strategy_dir/scripts/lib/publish-gate.sh"; do
+        if [ -f "$gate" ]; then
+            printf '%s\n' "$gate"
+            return 0
+        fi
+    done
+    return 0
+}
+
+# Without the gate there is no publication at all (#1433 follow-up): a raw push
+# skips the fresh-origin/main retry and the coordination lock. No env override.
+# Canonical modes (session-close, on-demand): the next run after update.sh
+# publishes the same commit via the "pre-existing extractor commit" branch.
+# Isolated modes (inbox-check, feeders): the commit stays on the preserved
+# extractor/* branch; its inputs stay unmarked on origin and are re-extracted.
+refuse_publish_without_gate() {  # <repo_name> <sha>
+    local repo_name="$1" sha="$2"
+    log "ERROR: publish-gate.sh not found for $repo_name; extractor commit $sha stays local, nothing pushed. Run update.sh to install scripts/lib/publish-gate.sh"
+    notify "Экстрактор" "Гейт публикации не найден: коммит $repo_name остался локальным. Запустите update.sh."
+    EXTRACTOR_COMMIT_RESULT="failed"
 }
 
 commit_extractor_changes() {
@@ -644,7 +770,7 @@ commit_extractor_changes() {
         return 0
     fi
 
-    # WP-5 Ф48: no longer requires HEAD == origin/main before attempting a
+    # WP-5 Phase 48: no longer requires HEAD == origin/main before attempting a
     # commit. That equality check made every commit fail on a busy day --
     # origin/main routinely advances during the 2-8 minute Claude analysis
     # window (dozens of concurrent sessions publishing elsewhere), so by the
@@ -660,8 +786,8 @@ commit_extractor_changes() {
         return 0
     fi
 
-    # Не трогаем файлы экстрактора, если их уже подготовил другой процесс.
-    # `commit --only` сохраняет staging всех остальных путей без ручного reset.
+    # Do not touch the extractor files if another process has already prepared them.
+    # `commit --only` preserves staging of all other paths without a manual reset.
     if [ "${#target_paths[@]}" -eq 0 ]; then
         EXTRACTOR_COMMIT_RESULT="no_changes"
         return 0
@@ -695,22 +821,17 @@ commit_extractor_changes() {
                 done
                 if [ "$is_extractor_commit" -eq 1 ]; then
                     log "Found unpublished extractor commit ($latest_local) already on HEAD"
-                    local publish_gate="$strategy_dir/scripts/lib/publish-gate.sh"
-                    if [ ! -f "$publish_gate" ]; then
-                        if git -C "$strategy_dir" push origin "$latest_local:refs/heads/$gov_branch" >> "$LOG_FILE" 2>&1; then
-                            log "Pushed pre-existing extractor commit $latest_local"
-                            EXTRACTOR_COMMIT_RESULT="published"
-                        else
-                            log "WARN: git push failed for pre-existing extractor commit $latest_local"
-                            EXTRACTOR_COMMIT_RESULT="failed"
-                            return 1
-                        fi
+                    local publish_gate
+                    publish_gate=$(resolve_publish_gate "$strategy_dir")
+                    if [ -z "$publish_gate" ]; then
+                        refuse_publish_without_gate "$repo_name" "$latest_local"
+                        return 1
                     else
                         # shellcheck source=/dev/null
                         . "$publish_gate"
                         if is_ds_repo_by_origin "$strategy_dir" \
                             && IWE_WORKSPACE="${IWE_ROOT:-$HOME/IWE}" \
-                               publish_commit "$strategy_dir" "$latest_local" normal "extractor $commit_mode $DATE" >> "$LOG_FILE" 2>&1; then
+                               publish_commit "$strategy_dir" "$latest_local" normal "extractor $commit_mode $DATE" "$gov_branch" >> "$LOG_FILE" 2>&1; then
                             log "Published pre-existing extractor commit $latest_local via ds-publish.sh"
                             EXTRACTOR_COMMIT_RESULT="published"
                         elif ! is_ds_repo_by_origin "$strategy_dir" && push_branch "$strategy_dir" >> "$LOG_FILE" 2>&1; then
@@ -737,7 +858,7 @@ commit_extractor_changes() {
         return 0
     fi
 
-    # WP-5 Ф48 review fix: derive the paths to register from $target_changes
+    # WP-5 Phase 48 review fix: derive the paths to register from $target_changes
     # (porcelain output, so every entry is a real file that exists right now)
     # instead of a static guess list. The static list silently skipped a path
     # via `[ -e ... ] || continue` on a repo/run where e.g. inbox/captures/
@@ -786,7 +907,7 @@ commit_extractor_changes() {
     fi
     log "Committed $repo_name ($head_after)"
 
-    # WP-5 Ф48: publish through the shared coordination gate instead of a raw
+    # WP-5 Phase 48: publish through the shared coordination gate instead of a raw
     # fast-forward-only push. ds-publish.sh/isolate-push.sh fetches fresh
     # origin/main, cherry-picks this commit's patch onto it in a disposable
     # worktree, and pushes -- the same mechanism day-open/day-close/
@@ -794,18 +915,12 @@ commit_extractor_changes() {
     # housekeeping registration above stays open through this step (its
     # repo-relative paths cover the cherry-picked commit too, not just this
     # worktree's own) and is closed once, right after, regardless of outcome.
-    local publish_gate="$strategy_dir/scripts/lib/publish-gate.sh"
-    if [ ! -f "$publish_gate" ]; then
-        log "WARN: publish-gate.sh not found at $publish_gate; falling back to raw push for $repo_name"
-        if git -C "$strategy_dir" push origin "$head_after:refs/heads/$gov_branch" >> "$LOG_FILE" 2>&1; then
-            log "Pushed $repo_name ($head_after)"
-            EXTRACTOR_COMMIT_RESULT="published"
-        else
-            log "WARN: git push failed; only the extractor commit was offered"
-            EXTRACTOR_COMMIT_RESULT="failed"
-        fi
+    local publish_gate
+    publish_gate=$(resolve_publish_gate "$strategy_dir")
+    if [ -z "$publish_gate" ]; then
+        refuse_publish_without_gate "$repo_name" "$head_after"
         [ "$scope_opened" -eq 1 ] && extractor_scope_close "$strategy_dir" "$scope_agent" "$scope_reason"
-        [ "$EXTRACTOR_COMMIT_RESULT" = "published" ] && return 0 || return 1
+        return 1
     fi
     # shellcheck source=/dev/null
     . "$publish_gate"
@@ -817,7 +932,7 @@ commit_extractor_changes() {
     # not inherit that; it needs the real canonical workspace.
     if is_ds_repo_by_origin "$strategy_dir" \
         && IWE_WORKSPACE="${IWE_ROOT:-$HOME/IWE}" \
-           publish_commit "$strategy_dir" "$head_after" normal "extractor $commit_mode $DATE" >> "$LOG_FILE" 2>&1; then
+           publish_commit "$strategy_dir" "$head_after" normal "extractor $commit_mode $DATE" "$gov_branch" >> "$LOG_FILE" 2>&1; then
         log "Published $repo_name via ds-publish.sh (local commit $head_after)"
         EXTRACTOR_COMMIT_RESULT="published"
     elif ! is_ds_repo_by_origin "$strategy_dir" && push_branch "$strategy_dir" >> "$LOG_FILE" 2>&1; then
@@ -873,13 +988,44 @@ acquire_inbox_lock() {  # <lock_dir> [label]
     return 1
 }
 
-cleanup_isolated_inbox_worktree() {
+# issues #1116/#1155: every failure path downstream of create_isolated_
+# worktree() used to log "worktree preserved for review" and leave it (and
+# its branch) behind unconditionally -- even when nothing had actually
+# happened in it yet (Pack mount failed before the agent ran, root-
+# incompatible AI CLI flags, "no pending captures"). 41+ and 38+ such copies
+# accumulated per the linked issues. A worktree with no uncommitted changes
+# and no commits past its own starting point has nothing worth reviewing;
+# clean it up the same way the pre-existing "no pending captures" branch
+# already did. <base_sha> is create_isolated_worktree()'s ISO_BASE_SHA;
+# <gov_branch> is the governance branch the worktree was started from.
+maybe_cleanup_empty_worktree() {  # <canonical_repo> <worktree> <branch> <isolated_workspace> <repo_name> <run_root> <base_sha> <gov_branch> <preserve-log-message>
+    local canonical_repo="$1" worktree="$2" branch_name="$3" isolated_workspace="$4"
+    local repo_name="$5" run_root="$6" base_sha="$7" gov_branch="$8" preserve_message="$9"
+    local dirty ahead_log
+    dirty=$(git -C "$worktree" status --porcelain 2>/dev/null) || dirty="?"
+    ahead_log=$(git -C "$worktree" log --oneline "${base_sha}..HEAD" 2>/dev/null) || ahead_log="?"
+    if [ "$dirty" = "?" ] || [ "$ahead_log" = "?" ]; then
+        log "WARN: cannot verify isolated worktree is clean (git failed); $preserve_message: $worktree"
+        return 1
+    fi
+    if [ -z "$dirty" ] && [ -z "$ahead_log" ]; then
+        cleanup_isolated_inbox_worktree "$canonical_repo" "$worktree" "$branch_name" \
+            "$isolated_workspace" "$repo_name" "$run_root" "$gov_branch" || true
+        log "Cleaned up empty isolated worktree (no diff from $base_sha): $worktree"
+        return 0
+    fi
+    log "WARN: $preserve_message: $worktree"
+    return 1
+}
+
+cleanup_isolated_inbox_worktree() {  # <canonical_repo> <worktree> <branch> <isolated_workspace> <repo_name> <run_root> <gov_branch>
     local canonical_repo="$1"
     local worktree="$2"
     local branch_name="$3"
     local isolated_workspace="$4"
     local repo_name="$5"
     local run_root="$6"
+    local gov_branch="$7"
 
     if ! git -C "$canonical_repo" worktree remove "$worktree" >> "$LOG_FILE" 2>&1; then
         log "WARN: published inbox-check worktree was preserved after cleanup failure: $worktree"
@@ -889,16 +1035,20 @@ cleanup_isolated_inbox_worktree() {
     if ! git -C "$canonical_repo" branch -d "$branch_name" >> "$LOG_FILE" 2>&1; then
         # Publication carries the commit to origin as a cherry-pick (new SHA), so
         # `branch -d` never sees the branch as merged. Drop it only when every
-        # commit on it has a patch-equivalent on its upstream; otherwise keep it.
-        local upstream
-        upstream=$(git -C "$canonical_repo" rev-parse --abbrev-ref "${branch_name}@{upstream}" 2>/dev/null) || upstream=""
-        if [ -n "$upstream" ]; then
-            timeout 20 git -C "$canonical_repo" fetch -q "${upstream%%/*}" "${upstream#*/}" >> "$LOG_FILE" 2>&1 || true
+        # commit on it has a patch-equivalent on origin/<gov_branch>; otherwise
+        # keep it. The base is passed in, not read from the branch's upstream
+        # config, which a concurrent run may have failed to write (#1458).
+        local base_ref=""
+        if [ -n "$gov_branch" ]; then
+            base_ref="origin/$gov_branch"
+            timeout 20 git -C "$canonical_repo" fetch -q origin "$gov_branch" >> "$LOG_FILE" 2>&1 \
+                || log "WARN: cannot refresh $base_ref before branch cleanup; comparing with the local copy"
         fi
-        if [ -n "$upstream" ] \
-           && ! git -C "$canonical_repo" cherry "$upstream" "$branch_name" 2>/dev/null | grep -q '^+' \
+        if [ -n "$base_ref" ] \
+           && git -C "$canonical_repo" rev-parse --verify -q "$base_ref^{commit}" >/dev/null \
+           && ! git -C "$canonical_repo" cherry "$base_ref" "$branch_name" 2>/dev/null | grep -q '^+' \
            && git -C "$canonical_repo" branch -D "$branch_name" >> "$LOG_FILE" 2>&1; then
-            log "Deleted isolated-run branch (all commits patch-equivalent on $upstream): $branch_name"
+            log "Deleted isolated-run branch (all commits patch-equivalent on $base_ref): $branch_name"
         else
             log "WARN: isolated-run branch was preserved for review: $branch_name"
         fi
@@ -938,7 +1088,7 @@ cleanup_isolated_inbox_worktree() {
     rmdir "$run_root" 2>/dev/null || log "WARN: cannot remove isolated run directory: $run_root"
 }
 
-# AR-gate 03.09 (архгейт, см. bug-2026-07-07-r15-decisions-bypassed-pilot.md):
+# AR-gate 03.09 (arch gate, see bug-2026-07-07-r15-decisions-bypassed-pilot.md):
 # inbox-check.md never writes into a Pack -- headless steps only ever vote
 # accept/reject/defer into the report, the actual write happens exclusively
 # in the separate, pilot-triggered "Применение отчёта" session. Mounting
@@ -1003,11 +1153,23 @@ mount_readonly_packs() {
         pack_count=$((pack_count + 1))
         log "Mounted published Pack snapshot: $pack_name@$snapshot_ref"
     done
-    if [ "$pack_count" -eq 0 ]; then
-        log "ERROR: no Pack repositories available; duplicate check and analysis were not started"
-        return 1
-    fi
     local total_skipped=$((${#EXTRACTOR_PACK_SKIPPED[@]} + ${#EXTRACTOR_PACK_SKIPPED_NO_ORIGIN[@]}))
+    if [ "$pack_count" -eq 0 ]; then
+        if [ "$total_skipped" -eq 0 ]; then
+            # No PACK-* directories at all -- a genuinely broken/empty
+            # workspace, not an intentional skip. Unchanged: hard-stop.
+            log "ERROR: no Pack repositories available; duplicate check and analysis were not started"
+            return 1
+        fi
+        # issue #1155: every Pack was skipped on purpose (frozen/no-origin,
+        # not a clone failure -- those already hard-return inside the loop
+        # above) -- proceed with zero coverage instead of aborting the whole
+        # inbox-check. EXTRACTOR_PACK_VERIFIED_AT stays unset on purpose:
+        # pack_snapshot_context() already renders "freshness not confirmed"
+        # for that case, exactly the partial-coverage wording this needs.
+        log "WARN: all Packs skipped (frozen: ${EXTRACTOR_PACK_SKIPPED[*]:-none}; no origin: ${EXTRACTOR_PACK_SKIPPED_NO_ORIGIN[*]:-none}); proceeding with zero Pack coverage for duplicate-check"
+        return 0
+    fi
     if [ "$total_skipped" -gt 0 ]; then
         log "WARN: duplicate-check ran against $pack_count of $((pack_count + total_skipped)) Packs; skipped (frozen): ${EXTRACTOR_PACK_SKIPPED[*]:-none}; skipped (no origin): ${EXTRACTOR_PACK_SKIPPED_NO_ORIGIN[*]:-none}"
     fi
@@ -1074,7 +1236,7 @@ capture_source_files() {
 # pending-review) instead of a "### " heading inside a shared monthly file --
 # pending_capture_count()'s awk cannot parse this shape at all (it looks for
 # "### " lines), so these files were entirely invisible to inbox-check no
-# matter how long they sat there. Found live (WP-560 Ф13, 2026-09-14,
+# matter how long they sat there. Found live (WP-560 Phase 13, 2026-09-14,
 # peer-session Kimi+Codex): 3 real pending-review files unprocessed for
 # ~2 months since 2026-07-14. A file with any other status (active, applied,
 # analyzed, ...) is not pending and is skipped.
@@ -1109,6 +1271,47 @@ standalone_capture_files() {
                2>/dev/null | sort)
 }
 
+# #1458: a failed `worktree add -b` can still leave its new branch behind
+# (`worktree prune` does not remove branches). Delete it only when it is
+# provably this attempt's own empty branch: absent before the attempt, named
+# like an isolation branch, still at the start commit, nothing on top of it.
+drop_failed_isolation_branch() {  # <canonical_repo> <branch> <start_sha> <existed_before: 0|1>
+    local canonical_repo="$1" branch_name="$2" start_sha="$3" existed_before="$4" tip ahead
+    [ "$existed_before" = 0 ] || return 0
+    git -C "$canonical_repo" show-ref --verify --quiet "refs/heads/$branch_name" || return 0
+    if ! [[ "$branch_name" =~ ^extractor/[A-Za-z0-9._-]+-[0-9]{14}-[0-9]+$ ]]; then
+        log "WARN: branch $branch_name left after a failed worktree add does not look like an isolation branch; kept"
+        return 0
+    fi
+    tip=$(git -C "$canonical_repo" rev-parse --verify -q "refs/heads/$branch_name^{commit}") || tip=""
+    ahead=$(git -C "$canonical_repo" rev-list --count "$start_sha..refs/heads/$branch_name" 2>/dev/null) || ahead=""
+    if [ "$tip" = "$start_sha" ] && [ "$ahead" = 0 ] \
+       && git -C "$canonical_repo" branch -D "$branch_name" >> "$LOG_FILE" 2>&1; then
+        log "Deleted orphan isolation branch left by a failed worktree add: $branch_name"
+    else
+        log "WARN: orphan isolation branch kept for review (tip ${tip:-?}, ${ahead:-?} commits past $start_sha): $branch_name"
+    fi
+}
+
+# Retries only on a held .git/config lock -- a concurrent isolated run writes
+# its own upstream there for a moment (#1458). Any other error fails at once.
+set_isolation_upstream() {  # <worktree> <branch> <upstream>
+    local worktree="$1" branch_name="$2" upstream="$3" attempt output
+    for attempt in 1 2 3; do
+        if output=$(git -C "$worktree" branch --set-upstream-to="$upstream" "$branch_name" 2>&1); then
+            printf '%s\n' "$output" >> "$LOG_FILE"
+            return 0
+        fi
+        printf '%s\n' "$output" >> "$LOG_FILE"
+        case "$output" in
+            *"could not lock config file"*) ;;
+            *) return 1 ;;
+        esac
+        [ "$attempt" -eq 3 ] || sleep 1
+    done
+    return 1
+}
+
 # Shared by the isolated inbox-check and the isolated feeders: a throwaway
 # worktree of origin/<gov_branch> on its own branch extractor/<label>-<id>, plus
 # a synthetic workspace whose <repo_name> entry links to that worktree. The
@@ -1125,17 +1328,47 @@ create_isolated_worktree() {  # <canonical_repo> <repo_name> <gov_branch> <label
     ISO_WORKSPACE="$ISO_RUN_ROOT/workspace"
     ISO_BRANCH="extractor/$label-$run_id"
 
-    if ! git -C "$canonical_repo" rev-parse --verify -q "origin/$gov_branch^{commit}" >/dev/null 2>&1 || \
-       ! git -C "$canonical_repo" worktree add -b "$ISO_BRANCH" "$ISO_WORKTREE" "origin/$gov_branch" >> "$LOG_FILE" 2>&1; then
-        log "WARN: cannot create isolated $label worktree from origin/$gov_branch; empty run directory removed"
-        git -C "$canonical_repo" worktree prune >> "$LOG_FILE" 2>&1 || true
+    # issues #1116/#1155: the base commit this worktree started from, so a
+    # later failure can tell "nothing happened here, safe to clean up
+    # immediately" from "there is a real diff worth preserving for review"
+    # (see maybe_cleanup_empty_worktree()).
+    if ! ISO_BASE_SHA=$(git -C "$canonical_repo" rev-parse --verify -q "origin/$gov_branch^{commit}" 2>/dev/null); then
+        log "WARN: cannot resolve origin/$gov_branch for isolated $label worktree; empty run directory removed"
         rm -rf "$ISO_RUN_ROOT"
         return 1
     fi
-    git -C "$ISO_WORKTREE" branch --set-upstream-to="origin/$gov_branch" "$ISO_BRANCH" >> "$LOG_FILE" 2>&1 || true
+    # #1458: --no-track keeps `worktree add` away from the shared .git/config,
+    # whose lock a concurrent isolated run may hold; the upstream is written
+    # separately below. The pre-existence probe lets a failed add drop only a
+    # branch it created itself.
+    local branch_existed=0
+    git -C "$canonical_repo" show-ref --verify --quiet "refs/heads/$ISO_BRANCH" && branch_existed=1
+    if ! git -C "$canonical_repo" worktree add --no-track -b "$ISO_BRANCH" "$ISO_WORKTREE" "$ISO_BASE_SHA" >> "$LOG_FILE" 2>&1; then
+        log "WARN: cannot create isolated $label worktree from origin/$gov_branch; empty run directory removed"
+        git -C "$canonical_repo" worktree prune >> "$LOG_FILE" 2>&1 || true
+        drop_failed_isolation_branch "$canonical_repo" "$ISO_BRANCH" "$ISO_BASE_SHA" "$branch_existed"
+        rm -rf "$ISO_RUN_ROOT"
+        return 1
+    fi
+    # Required, not cosmetic: commit_extractor_changes() resolves the
+    # governance branch inside this worktree, and on a repo without
+    # origin/HEAD that resolution reads this upstream (#1433). Without it the
+    # run would publish to the fallback 'main', so it is aborted instead.
+    if ! set_isolation_upstream "$ISO_WORKTREE" "$ISO_BRANCH" "origin/$gov_branch"; then
+        log "ERROR: cannot set upstream origin/$gov_branch for $ISO_BRANCH; isolated $label run aborted"
+        maybe_cleanup_empty_worktree "$canonical_repo" "$ISO_WORKTREE" "$ISO_BRANCH" "$ISO_WORKSPACE" \
+            "$repo_name" "$ISO_RUN_ROOT" "$ISO_BASE_SHA" "$gov_branch" \
+            "cannot set upstream for isolated $label worktree; worktree preserved" || true
+        return 1
+    fi
 
     if ! mkdir "$ISO_WORKSPACE" || ! ln -s "$ISO_WORKTREE" "$ISO_WORKSPACE/$repo_name"; then
-        log "WARN: cannot prepare isolated $label workspace; worktree preserved: $ISO_WORKTREE"
+        # Nothing has run in this worktree yet (mkdir/ln -s failed before any
+        # agent call) -- always safe to clean up, no review-worthy diff
+        # possible at this point.
+        maybe_cleanup_empty_worktree "$canonical_repo" "$ISO_WORKTREE" "$ISO_BRANCH" "$ISO_WORKSPACE" \
+            "$repo_name" "$ISO_RUN_ROOT" "$ISO_BASE_SHA" "$gov_branch" \
+            "cannot prepare isolated $label workspace; worktree preserved" || true
         return 1
     fi
 }
@@ -1146,6 +1379,13 @@ run_inbox_check_isolated() {
     local canonical_repo="$canonical_workspace/$repo_name"
     local lock_dir="${IWE_EXTRACTOR_INBOX_LOCK_DIR:-${TMPDIR:-/tmp}/iwe-extractor-inbox-check.lock}"
     local run_root worktree isolated_workspace branch_name isolated_template actual_pending gov_branch
+    # Resolved once, up front: issue #1116 needs it checked before any
+    # worktree is created, and run_claude() (further below) reads it back
+    # via dynamic scoping once this function's `local` is in scope.
+    local AI_CLI_EXTRA_FLAGS="${IWE_EXTRACTOR_INBOX_AI_FLAGS:---dangerously-skip-permissions --allowedTools Read,Write,Edit,Glob,Grep}"
+    if ! assert_ai_cli_root_compat "$AI_CLI_EXTRA_FLAGS"; then
+        return 1
+    fi
 
     case "$repo_name" in
         ""|.*|*/*)
@@ -1185,7 +1425,9 @@ run_inbox_check_isolated() {
            "$isolated_workspace/FMT-exocortex-template/roles/extractor/config/routing.md" || \
        ! cp "$isolated_template/roles/extractor/prompts/session-close.md" \
            "$isolated_workspace/FMT-exocortex-template/roles/extractor/prompts/session-close.md"; then
-        log "WARN: cannot prepare isolated inbox-check workspace; worktree preserved: $worktree"
+        maybe_cleanup_empty_worktree "$canonical_repo" "$worktree" "$branch_name" "$isolated_workspace" \
+            "$repo_name" "$run_root" "$ISO_BASE_SHA" "$gov_branch" \
+            "cannot prepare isolated inbox-check workspace; worktree preserved" || true
         release_inbox_lock "$lock_dir"
         return 1
     fi
@@ -1212,14 +1454,16 @@ run_inbox_check_isolated() {
     if [ "$actual_pending" -le 0 ]; then
         log "SKIP: No pending captures in refreshed inbox"
         cleanup_isolated_inbox_worktree "$canonical_repo" "$worktree" "$branch_name" \
-            "$isolated_workspace" "$repo_name" "$run_root" || true
+            "$isolated_workspace" "$repo_name" "$run_root" "$gov_branch" || true
         release_inbox_lock "$lock_dir"
         return 0
     fi
     log "Found $actual_pending pending captures in refreshed inbox"
 
     if ! mount_readonly_packs "$canonical_workspace" "$isolated_workspace"; then
-        log "WARN: Pack refresh failed; inbox marks unchanged, worktree preserved: $worktree"
+        maybe_cleanup_empty_worktree "$canonical_repo" "$worktree" "$branch_name" "$isolated_workspace" \
+            "$repo_name" "$run_root" "$ISO_BASE_SHA" "$gov_branch" \
+            "Pack refresh failed; inbox marks unchanged, worktree preserved" || true
         release_inbox_lock "$lock_dir"
         return 1
     fi
@@ -1234,17 +1478,18 @@ $(pack_snapshot_context)"
 
     local WORKSPACE="$isolated_workspace"
     local IWE_WORKSPACE="$isolated_workspace"
-    local AI_CLI_EXTRA_FLAGS="${IWE_EXTRACTOR_INBOX_AI_FLAGS:---dangerously-skip-permissions --allowedTools Read,Write,Edit,Glob,Grep}"
     export IWE_WORKSPACE
     if ! run_claude "inbox-check" "$source_context" "isolated-inbox"; then
-        log "WARN: isolated inbox-check failed; worktree preserved for review: $worktree"
+        maybe_cleanup_empty_worktree "$canonical_repo" "$worktree" "$branch_name" "$isolated_workspace" \
+            "$repo_name" "$run_root" "$ISO_BASE_SHA" "$gov_branch" \
+            "isolated inbox-check failed; worktree preserved for review" || true
         release_inbox_lock "$lock_dir"
         return 1
     fi
 
     case "${EXTRACTOR_COMMIT_RESULT:-}" in
         published)
-            # WP-5 Ф48: no ls-remote SHA check here anymore. publish_commit
+            # WP-5 Phase 48: no ls-remote SHA check here anymore. publish_commit
             # routes through ds-publish.sh/isolate-push.sh, which cherry-picks
             # this worktree's commit onto a fresh origin/main in its own
             # disposable worktree -- the SHA that lands on origin is a new one
@@ -1253,11 +1498,13 @@ $(pack_snapshot_context)"
             # push before returning 0; commit_extractor_changes() only sets
             # EXTRACTOR_COMMIT_RESULT=published after that 0.
             cleanup_isolated_inbox_worktree "$canonical_repo" "$worktree" "$branch_name" \
-                "$isolated_workspace" "$repo_name" "$run_root" || true
+                "$isolated_workspace" "$repo_name" "$run_root" "$gov_branch" || true
             log "Completed process: inbox-check; report and input marks published"
             ;;
         *)
-            log "WARN: isolated inbox-check did not reach a safe publication state; worktree preserved: $worktree"
+            maybe_cleanup_empty_worktree "$canonical_repo" "$worktree" "$branch_name" "$isolated_workspace" \
+                "$repo_name" "$run_root" "$ISO_BASE_SHA" "$gov_branch" \
+                "isolated inbox-check did not reach a safe publication state; worktree preserved" || true
             release_inbox_lock "$lock_dir"
             return 1
             ;;
@@ -1325,7 +1572,9 @@ run_feed_isolated() {  # <prompt-file> <extra-args> <label> [mode]
 
     local EXTRACTOR_FEED_BASE_SHA EXTRACTOR_FEED_LABEL="$label"
     EXTRACTOR_FEED_BASE_SHA=$(git -C "$worktree" rev-parse HEAD 2>/dev/null) || {
-        log "WARN: cannot resolve isolated feed base commit; worktree preserved: $worktree"
+        maybe_cleanup_empty_worktree "$canonical_repo" "$worktree" "$branch_name" "$isolated_workspace" \
+            "$repo_name" "$run_root" "$ISO_BASE_SHA" "$gov_branch" \
+            "cannot resolve isolated feed base commit; worktree preserved" || true
         return 1
     }
     local feed_context="Служебное: репозиторий $repo_name в этом запуске — изолированная рабочая копия (его .git — файл, не каталог): историю читай через git -C <путь> log, проверку -d .git для него не применяй. Не выполняй git add/commit/push: файлы captures только пиши, коммит и публикацию делает скрипт."
@@ -1343,46 +1592,50 @@ $feed_context"
     export IWE_WORKSPACE
     EXTRACTOR_COMMIT_RESULT=""
     if ! run_claude "$prompt_file" "$feed_context" "$commit_mode"; then
-        log "WARN: isolated $prompt_file failed; worktree preserved for review: $worktree"
+        maybe_cleanup_empty_worktree "$canonical_repo" "$worktree" "$branch_name" "$isolated_workspace" \
+            "$repo_name" "$run_root" "$ISO_BASE_SHA" "$gov_branch" \
+            "isolated $prompt_file failed; worktree preserved for review" || true
         return 1
     fi
 
     case "${EXTRACTOR_COMMIT_RESULT:-}" in
         published|no_changes)
             cleanup_isolated_inbox_worktree "$canonical_repo" "$worktree" "$branch_name" \
-                "$isolated_workspace" "$repo_name" "$run_root" || true
+                "$isolated_workspace" "$repo_name" "$run_root" "$gov_branch" || true
             log "Completed process: $prompt_file (${EXTRACTOR_COMMIT_RESULT})"
             ;;
         *)
-            log "WARN: isolated $prompt_file did not reach a safe publication state; worktree preserved: $worktree"
+            maybe_cleanup_empty_worktree "$canonical_repo" "$worktree" "$branch_name" "$isolated_workspace" \
+                "$repo_name" "$run_root" "$ISO_BASE_SHA" "$gov_branch" \
+                "isolated $prompt_file did not reach a safe publication state; worktree preserved" || true
             return 1
             ;;
     esac
 }
 
-# Проверка рабочих часов
+# Working hours check
 is_work_hours() {
     local hour
     hour=$(date +%H)
     [ "$hour" -ge 7 ] && [ "$hour" -le 23 ]
 }
 
-# Загружаем env
+# Load env
 load_env
 
-# Показ usage (без аргумента/-h) не требует входа — только реальные команды ниже.
+# Showing usage (no argument/-h) does not require login — only the real commands below do.
 if [ -n "${1:-}" ] && [ "$1" != "-h" ] && [ "$1" != "--help" ]; then
     check_auth || exit 1
 fi
 
-# launchd загружает минимальное окружение. Совместимость сохранена для старого
-# GOVERNANCE_REPO, но все последующие пути используют единое имя репозитория.
+# launchd loads a minimal environment. Compatibility is kept for the old
+# GOVERNANCE_REPO, but all subsequent paths use a single repository name.
 if [ -z "${IWE_GOVERNANCE_REPO:-}" ]; then
     IWE_GOVERNANCE_REPO="${GOVERNANCE_REPO:-DS-strategy}"
     export IWE_GOVERNANCE_REPO
 fi
 
-# Определяем процесс
+# Determine the process
 case "$1" in
     "inbox-check")
         if ! is_work_hours; then
@@ -1426,11 +1679,11 @@ case "$1" in
         ;;
 
     "session-close-feed")
-        # WP-247 Ф-MULTI-SOURCE.1: feeder-режим (non-interactive).
-        # Извлекает кандидатов из транскрипта + git diff,
-        # пишет ###-блоки в помесячный inbox/captures/YYYY-MM.md (ротация
-        # WP-526; без ротации — в captures.md) с маркером [feed:session-close].
-        # Не создаёт extraction-report — это работа inbox-check потом.
+        # WP-247 Phase MULTI-SOURCE.1: feeder mode (non-interactive).
+        # Extracts candidates from the transcript + git diff,
+        # writes ###-blocks to the monthly inbox/captures/YYYY-MM.md (rotation
+        # WP-526; without rotation — to captures.md) with the marker [feed:session-close].
+        # Does not create an extraction-report — that is the job of inbox-check later.
         #
         # WP-5 follow-up (02.09): quick-close's own handler (session-close-
         # feeder.sh) now launches this call as a detached background job
@@ -1444,7 +1697,7 @@ case "$1" in
         # Cold-context review (02.09): under this file's `set -e`, run_claude
         # failing (exit 1 on a missing prompt file, or its own `return 1` on
         # an AI CLI failure -- a live, not hypothetical, case per its own
-        # WP-5 Ф46 comment) aborted the script before release_inbox_lock ever
+        # WP-5 Phase 46 comment) aborted the script before release_inbox_lock ever
         # ran, leaving the lock held by a now-dead PID until the next call's
         # stale-reclaim path. Not a permanent deadlock, but a genuine
         # concurrent run in between was wrongly told "already running", with
@@ -1456,9 +1709,10 @@ case "$1" in
         ;;
 
     "git-diff-feed")
-        # WP-247 Ф-MULTI-SOURCE.2: git-diff feeder (cron 06:00/21:00).
-        # Извлекает кандидатов из git log за окно и пишет ###-блоки в captures-inbox.
-        # Окно: $2 (по умолчанию "12 hours ago").
+        # WP-247 Phase MULTI-SOURCE.2: git-diff feeder (cron 09:00/21:00, issue #1252 —
+        # was 06:00/21:00 with a 12h window, the 9h/15h gaps left a hole and a duplicate).
+        # Extracts candidates from git log over the window and writes ###-blocks to captures-inbox.
+        # Window: $2 (default "13 hours ago" — covers both gaps without a hole).
         #
         # issue #840: this case wrote to the same captures.md as
         # session-close-feed without taking any lock -- a concurrent
@@ -1471,7 +1725,7 @@ case "$1" in
             exit 0
         fi
         trap 'release_inbox_lock "$feed_lock_dir" "git-diff-feed"' EXIT
-        SINCE="${2:-12 hours ago}"
+        SINCE="${2:-13 hours ago}"
         log "Running git-diff FEED (since: $SINCE)"
         run_feed_isolated "git-diff-feed" "$SINCE" "git-diff"
         notify_telegram "git-diff-feed"

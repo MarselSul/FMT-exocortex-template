@@ -104,11 +104,78 @@ def _reconcile_matcher(merged, idx, template_entry, event, report):
     return "conflict"
 
 
+def _plain_command_set(entry):
+    """Normalized commands of a bare entry ({matcher?, hooks} of {type: command, command} only),
+    else None: an entry with any field of the user's own (timeout, description, ...) is not bare."""
+    if not isinstance(entry, dict) or set(entry) - {"matcher", "hooks"}:
+        return None
+    inner = entry.get("hooks")
+    if not isinstance(inner, list) or not inner:
+        return None
+    commands = set()
+    for hook in inner:
+        if not (isinstance(hook, dict) and set(hook) == {"type", "command"} and hook["type"] == "command"
+                and isinstance(hook["command"], str)):
+            return None
+        commands.add(_normalize_command(hook["command"]))
+    return commands
+
+
+def _matcher_identity(entry):
+    # Claude Code treats an absent matcher and "" alike: the group fires for every tool/source.
+    matcher = entry.get("matcher") if isinstance(entry, dict) else None
+    return canonical(matcher or None)
+
+
+def _absorb_regrouped_entries(merged, template_entry):
+    """WP-529 Ф270, finding 2 of the v0.42.0-rc.14 red team: the template regrouped a hook
+    (0.36.3 shipped check-trash.sh alone under SessionStart, 0.42 ships it in one group with
+    session-start-hooks-bootstrap.sh). Group identity is the whole command tuple, so the new
+    group was appended next to the old one and check-trash.sh ran twice. A bare user entry with
+    the same matcher whose commands all sit inside the template group is that platform hook.
+    The template group takes the place of the first such entry (or stays where it already is,
+    which also heals installs that already got the duplicate), the other covered entries are
+    dropped. Entries with a command or a field of the user's own stay untouched.
+    Returns True when an entry was replaced or dropped."""
+    template_commands = _plain_command_set(template_entry)
+    if not template_commands:
+        return False
+    template_key = _hook_commands_key(template_entry)
+    template_matcher = _matcher_identity(template_entry)
+    covered = [
+        idx for idx, entry in enumerate(merged)
+        if _matcher_identity(entry) == template_matcher
+        and (_plain_command_set(entry) or {None}) <= template_commands
+    ]
+    exact = [idx for idx in covered if _hook_commands_key(merged[idx]) == template_key]
+    keep = exact[0] if exact else (covered[0] if covered else None)
+    if keep is None or (exact and len(covered) == 1):
+        return False
+    if not exact:
+        merged[keep] = template_entry
+    for idx in reversed(covered):
+        if idx != keep:
+            del merged[idx]
+    return True
+
+
 def merge_hook_entries(user_entries, template_entries, report, event):
     merged = list(user_entries)
+    for template_entry in template_entries:
+        if _absorb_regrouped_entries(merged, template_entry):
+            report["hooks_regrouped"] = report.get("hooks_regrouped", 0) + 1
     by_key = {}
     for idx, entry in enumerate(merged):
         by_key.setdefault(_hook_commands_key(entry), []).append(idx)
+
+    # issue #1089 cold review (Fable, 2026-10-05): count entries the user has
+    # under this event that the CURRENT template doesn't mention at all --
+    # computed from the original user-only by_key, before the loop below
+    # starts appending template-only entries into the same dict. A workspace
+    # entry the template dropped is not an addition and not a value conflict
+    # (both already counted below), so without this it was invisible.
+    template_keys = {_hook_commands_key(te) for te in template_entries}
+    orphaned = sum(len(idxs) for key, idxs in by_key.items() if key not in template_keys)
 
     added = deduped = 0
     for template_entry in template_entries:
@@ -126,7 +193,7 @@ def merge_hook_entries(user_entries, template_entries, report, event):
             by_key[key].append(len(merged))
             merged.append(template_entry)
             added += 1
-    return merged, added, deduped
+    return merged, added, deduped, orphaned
 
 
 def merge_hooks(user_hooks, template_hooks, report):
@@ -139,16 +206,35 @@ def merge_hooks(user_hooks, template_hooks, report):
         if not isinstance(user_entries, list):
             report["conflicts"].append(f"hooks.{event}")
             continue
-        merged[event], added, deduped = merge_hook_entries(user_entries, template_entries, report, event)
+        merged[event], added, deduped, orphaned = merge_hook_entries(user_entries, template_entries, report, event)
         report["hooks_added_from_template"] += added
         report["hooks_deduped"] += deduped
+        report["hooks_only_in_workspace"] += orphaned
+    # An event the template dropped ENTIRELY (not just some entries within
+    # it) never enters the loop above, since that loop only walks events the
+    # template still mentions -- count those user events separately.
+    for event, user_entries in user_hooks.items():
+        if event not in template_hooks and isinstance(user_entries, list):
+            report["hooks_only_in_workspace"] += len(user_entries)
     return merged
+
+
+# WP-529 Ф270, finding 1 of the v0.42.0-rc.14 red team: values the platform itself shipped in
+# older releases and later withdrew. A workspace holding one of them never chose it — the old
+# setup.sh wrote it — so the merge takes the current template value instead of keeping it as a
+# "user value". 0.36.0–0.38.3 shipped permissions.defaultMode "acceptEdits" (file edits without
+# confirmation); 0.38.4 replaced it with "default" as a security fix.
+RETIRED_PLATFORM_PERMISSIONS = {"defaultMode": ("acceptEdits",)}
 
 
 def merge_permissions(user_perms, template_perms, report):
     merged = dict(user_perms)
     for key, template_value in template_perms.items():
         user_value = merged.get(key)
+        if user_value in RETIRED_PLATFORM_PERMISSIONS.get(key, ()) and user_value != template_value:
+            merged[key] = template_value
+            report.setdefault("retired_defaults_replaced", []).append(f"permissions.{key}: {user_value} -> {template_value}")
+            continue
         if isinstance(template_value, list) and isinstance(user_value, list):
             merged[key], added, _ = union_list(user_value, template_value)
             report["permissions_added_from_template"] += added
@@ -157,6 +243,24 @@ def merge_permissions(user_perms, template_perms, report):
             report["keys_added_from_template"] += 1
         elif canonical(user_value) != canonical(template_value):
             report["conflicts"].append(f"permissions.{key}")
+    return merged
+
+
+def merge_env(user_env, template_env, report):
+    # issue #1216: an env var the template ships (e.g. CLAUDE_CODE_ENABLE_TODO_TOOLS,
+    # needed on models newer than Sonnet 4.6) used to be stuck on "whole-object
+    # conflict" the moment a workspace's env dict wasn't byte-identical to the
+    # template's — the common case, since a workspace settings.json routinely has
+    # its own unrelated env keys. Per-key, same semantics as merge_permissions:
+    # a missing key is added, an existing key with a different value is flagged,
+    # never silently overwritten.
+    merged = dict(user_env)
+    for key, template_value in template_env.items():
+        if key not in merged:
+            merged[key] = template_value
+            report["keys_added_from_template"] += 1
+        elif canonical(merged[key]) != canonical(template_value):
+            report["conflicts"].append(f"env.{key}")
     return merged
 
 
@@ -176,6 +280,13 @@ def merge_settings(template, workspace, report):
                 merged["permissions"] = merge_permissions(user_value, template_value, report)
             else:
                 report["conflicts"].append("permissions")
+            continue
+        if key == "env" and isinstance(template_value, dict):
+            user_value = merged.get("env", {})
+            if isinstance(user_value, dict):
+                merged["env"] = merge_env(user_value, template_value, report)
+            else:
+                report["conflicts"].append("env")
             continue
         if key not in merged:
             merged[key] = template_value
@@ -209,7 +320,10 @@ def main(argv):
         "keys_kept_user_only": 0,
         "hooks_added_from_template": 0,
         "hooks_deduped": 0,
+        "hooks_only_in_workspace": 0,
         "permissions_added_from_template": 0,
+        "hooks_regrouped": 0,
+        "retired_defaults_replaced": [],
         "conflicts": [],
     }
     merged = merge_settings(template, workspace, report)

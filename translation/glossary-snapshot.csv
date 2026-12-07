@@ -1,0 +1,647 @@
+code,term_ru,term_en,level,domain,name_en_status_raw,rules_version
+DP.AISYS.008,ДЗ-чекер,Homework Checker,pack,DP,ok,name-en-publishable/1
+DP.AISYS.014,AIST Bot,AIST Bot,pack,DP,ok,name-en-publishable/1
+DP.AISYS.015,Анализатор проговаривания и письма,Verbalization and Writing Analyzer,pack,DP,ok,name-en-publishable/1
+DP.ARCH.001,Архитектура платформы и IWE,Platform and IWE Architecture,pack,DP,ok,name-en-publishable/1
+DP.ARCH.002,Тиры платформы,Platform Tiers,pack,DP,ok,name-en-publishable/1
+DP.ARCH.003,Архитектура Digital Twin — единая точка расчёта и чтения,Digital Twin Architecture (3-Layer),pack,DP,ok,name-en-publishable/1
+DP.ARCH.004,Архитектура данных Neon (Database-per-BoundedContext),Neon Data Architecture (Database-per-Service),pack,DP,ok,name-en-publishable/1
+DP.ARCH.005,Персона (декларативная модель созидателя),Persona (Creator Declarative Model),pack,DP,ok,name-en-publishable/1
+DP.ARCH.006,Память (Observed события + Derived агрегаты),Memory (Observed Events + Derived Aggregates),pack,DP,ok,name-en-publishable/1
+DP.ARCH.007,Проекция (runtime-компиляция под потребителя),Projection (Runtime Compilation for Consumer),pack,DP,ok,name-en-publishable/1
+DP.ASSIST.001,ИИ-ассистенты (superseded),AI Assistants (superseded),pack,DP,ok,name-en-publishable/1
+DP.CONCEPT.001,Концепция платформы,Platform Concept,pack,DP,ok,name-en-publishable/1
+DP.CONCEPT.003,Адаптивная персонализация,Adaptive Personalization,pack,DP,ok,name-en-publishable/1
+DP.D.025,Harness \u2260 Agent,Harness \u2260 Agent,pack,DP,ok,name-en-publishable/1
+DP.D.033,Role-Centric Architecture (Ролецентричная архитектура),Role-Centric Architecture,pack,DP,ok,name-en-publishable/1
+DP.D.034,Three-Axis Access Control Model (Трёхосевая модель доступов),Three-Axis Access Control Model,pack,DP,ok,name-en-publishable/1
+DP.D.035,Data Policy — политика данных IWE,IWE Data Policy,pack,DP,ok,name-en-publishable/1
+DP.D.050,Роли Созидателя,Creator Roles,pack,DP,ok,name-en-publishable/1
+DP.D.052,Различение: Персона / Память / Контекст,Distinction: Persona/Memory/Context,pack,DP,ok,name-en-publishable/1
+DP.D.289,Лестница ИИ-агентов: чат-бот ≠ stateless-агент ≠ stateful-агент с памятью пользователя ≠ агент с непрерывной личностью,AI Agent Ladder (four rungs),pack,DP,ok,name-en-publishable/1
+DP.D.291,Вещь (физический объект) ≠ «вещь» (разговорное «нечто»),Thing (physical object) ≠ 'thing' (colloquial 'something'),pack,DP,ok,name-en-publishable/1
+DP.D.292,Подписка (Pack-каталог) ≠ Поделиться (обычный репозиторий),Catalog subscription ≠ manual share,pack,DP,ok,name-en-publishable/1
+DP.D.293,Self-referential verification (сравнение двух подконтрольных себе значений) ≠ third-party verification (сверка с независимым источником),Self-referential versus independent verification,pack,DP,ok,name-en-publishable/1
+DP.D.294,Карантин недоверенного человеческого события ≠ обнаружение подделки агентского события,Quarantine of untrusted human event ≠ detection of spoofed agent event,pack,DP,ok,name-en-publishable/1
+DP.D.296,Настройки хостинг-платформы репозитория (is_template и т.п.) живут вне git,Repo hosting-platform settings (is_template etc.) live outside git,pack,DP,ok,name-en-publishable/1
+DP.D.297,multiplier_estimated (авто-снимок ledger) ≠ «Мультипликатор дня» (ручной пересчёт),multiplier_estimated (auto ledger snapshot) ≠ 'Day Multiplier' (manual recompute),pack,DP,ok,name-en-publishable/1
+DP.D.298,Позиционный/эвристический ключ поиска состояния небезопасен при параллельной записи,Positional/heuristic state-lookup key is unsafe under concurrent writes,pack,DP,ok,name-en-publishable/1
+DP.D.299,`cmd1 | cmd2 || fallback` не ловит провал cmd1 — `||` смотрит только на код возврата ПОСЛЕДНЕЙ команды конвейера,'cmd1 | cmd2 || fallback' does not catch cmd1 failure — '||' only sees the exit code of the LAST pipeline command,pack,DP,ok,name-en-publishable/1
+DP.D.302,Путь в NFC-форме ≠ путь в NFD-форме,NFC-form path ≠ NFD-form path,pack,DP,ok,name-en-publishable/1
+DP.D.303,Файл на диске обновлён ≠ живой процесс исполняет новый код,File updated on disk ≠ live process executes new code,pack,DP,ok,name-en-publishable/1
+DP.D.304,Конкурентный форк ≠ Репличный форк,Concurrent fork (race) ≠ replica fork (offline-first divergence),pack,DP,ok,name-en-publishable/1
+DP.D.308,Неподтверждённый владелец блокировки ≠ осиротевшая блокировка,Unconfirmed lock ownership is not proof of an orphaned lock,pack,DP,ok,name-en-publishable/1
+DP.D.309,Отсутствующий файл состояния согласия ≠ чистая установка,A missing consent state file is not proof of a fresh installation,pack,DP,ok,name-en-publishable/1
+DP.D.310,Частота крона ≠ гарантия восстановления пропущенной работы,Cron frequency does not guarantee recovery of missed work,pack,DP,ok,name-en-publishable/1
+DP.D.311,"Тень, запускаемая только после успеха основного пути, не охватывает отказы и ошибки",A shadow run sampled only after primary success excludes refusals and errors,pack,DP,ok,name-en-publishable/1
+DP.D.312,Конфиденциальность ≠ проверяемость происхождения хеша публичного артефакта,Confidentiality is distinct from provenance and integrity of a public artifact hash,pack,DP,ok,name-en-publishable/1
+DP.D.313,"Стоимость нового дешёвого пути ≠ стоимость дорогого пути, который он должен заменить",The cost of a new cheap path is distinct from the cost of the work it replaces,pack,DP,ok,name-en-publishable/1
+DP.D.314,"Потребитель перечитывает поле из живого состояния в момент использования ≠ потребитель берёт снимок в момент записи — это, а не важность поля, решает, безопасна ли постфактум-правка",Read-at-use consumer (re-reads live state) ≠ snapshot-at-write consumer (captured at write time) — decides whether a post-hoc field fix is safe,pack,DP,ok,name-en-publishable/1
+DP.D.315,Критический стоп-сигнал внутри составной рубрики ≠ ещё одна оцениваемая шкала — растягивание бинарного по природе риска на градиент маскирует катастрофу под «чуть ниже баллом»,Catastrophic stop-signal criterion within a composite rubric ≠ another graded scale,pack,DP,ok,name-en-publishable/1
+DP.D.316,"«Коммит доставлен в origin» ≠ «содержимое доставлено в origin» — проверка по родству SHA даёт ложное «не запушено», когда публикатор переписывает коммиты",Commit reached origin ≠ content reached origin — SHA-ancestry check false-negatives under a rewriting publisher,pack,DP,ok,name-en-publishable/1
+DP.D.317,«Транзит без хранения» через туннель ≠ отсутствие стороннего обработчика данных,Store-less transit through a tunnel is not the absence of a third-party data processor,pack,DP,ok,name-en-publishable/1
+DP.D.318,Идентичность сессии ≠ полномочие писателя ≠ доказательство завершения,"Session identity, writer authority, and completion proof are three distinct claims",pack,DP,ok,name-en-publishable/1
+DP.D.319,Pathspec (объём коммита) и patch-id (эквивалентность патча) не доказывают происхождение и идентичность содержимого,Pathspec scope and patch-id equivalence are not proof of change origin or content identity,pack,DP,ok,name-en-publishable/1
+DP.D.320,Неоднозначность формулировки ≠ конфликт с уже принятым решением,Ambiguous wording is not the same defect class as a conflict with an already-made decision,pack,DP,ok,name-en-publishable/1
+DP.D.321,"«Данные пользователя не отправляются» — заявление per-режим использования узла, не единая характеристика всего узла","\""User data is not sent\"" is a claim per usage mode of a node, not a single property of the whole node",pack,DP,ok,name-en-publishable/1
+DP.D.322,"Отказ API на идемпотентном редактировании («нечего менять») ≠ недоступность редактируемого объекта — оба не-2xx, но первый — успешный no-op","An API rejecting an idempotent edit (\""nothing to change\"") ≠ the edited object being unavailable — both are non-2xx, but the first is a successful no-op",pack,DP,ok,name-en-publishable/1
+DP.D.323,"«Опровергнута» ≠ «неприменимо» в журнале гипотез: недостижим способ живой проверки — не то же, что отсутствует предмет проверки","\""Refuted\"" is not \""not applicable\"" in a hypotheses log: an unreachable way to test is not the same as nothing to test",pack,DP,ok,name-en-publishable/1
+DP.D.324,Фильтр согласия на уровне логирования/хранения ≠ фильтр на уровне получения сообщения,A consent filter at the logging/storage layer ≠ a filter at the message-receipt layer,pack,DP,ok,name-en-publishable/1
+DP.D.325,«Resolved» у лог-based алертинга (Grafana Alerting) ≠ причина устранена — значит «нет новой строки лога за окно запроса»,"\""Resolved\"" in log-based alerting (Grafana Alerting) ≠ root cause fixed — it means \""no new matching log line in the query window\""",pack,DP,ok,name-en-publishable/1
+DP.D.326,SET search_path на выделенном session-соединении ≠ SET search_path на pooled transaction-mode соединении,SET search_path on a dedicated session connection ≠ SET search_path on a pooled transaction-mode connection,pack,DP,ok,name-en-publishable/1
+DP.D.327,"Специфичное правило текстовой подстановки, применённое раньше общего, ≠ общее правило, применённое раньше специфичного",A specific text-substitution rule applied before a general one ≠ a general rule applied before a specific one,pack,DP,ok,name-en-publishable/1
+DP.D.328,"HTTP-успех ≠ подтверждённая доставка — состояние «уведомление отправлено» персистить только после проверки прикладного поля ответа, атомарной записью","HTTP success is not confirmed delivery: persist the notification-sent state only after checking the application-level response field, with an atomic write",pack,DP,ok,name-en-publishable/1
+DP.D.329,«Запушено в ветку» ≠ «доставлено в целевую ветку»,Pushed to a branch is not the same as delivered to the target branch,pack,DP,ok,name-en-publishable/1
+DP.D.330,Валидный отрицательный вердикт ≠ невалидный (retryable) результат проверки,A valid negative verdict is not the same as an invalid (retryable) check result,pack,DP,ok,name-en-publishable/1
+DP.D.331,"«Неизвестно» (проверка не удалась) ≠ «ложь» (проверено, отсутствует) в автоматической проверке состояния","""Unknown"" (the check itself failed) is not the same as ""false"" (checked, and it is absent)",pack,DP,ok,name-en-publishable/1
+DP.D.332,"«Это только мои данные» — ложная граница приватности: по содержанию, не по автору сообщения","""This is only my data"" is a false privacy boundary: drawn by content, not by message authorship",pack,DP,ok,name-en-publishable/1
+DP.D.333,"Шаг, скопированный из вчерашнего переноса, ≠ подтверждение готовности блокированного действия",A step copied from yesterday's carry-over ≠ confirmation that a blocked action is ready,pack,DP,ok,name-en-publishable/1
+DP.D.341,"«Ограничение бэкенда» ≠ «место, где за это ограничение платят»: обёртка, проксирующая гранулярность нижнего слоя, превращает техническое ограничение в счёт клиенту","\""A backend limitation\"" is not the same as \""where that limitation is paid for\"": a wrapper that proxies the lower layer's granularity turns a technical constraint into a bill for the client",pack,DP,ok,name-en-publishable/1
+DP.D.342,API-возможность доступна ≠ агентный клиент её принял,API capability available ≠ adopted by the agentic client,pack,DP,ok,name-en-publishable/1
+DP.D.343,"Строгий верификатор заявленного/опубликованного scope не имеет честного пути «дозаявить» прошлое — исключение задним числом дописывает историю, а не восстанавливает её",A strict declared/published-scope verifier has no honest path to retroactively declare the past — a backdated exception rewrites history instead of restoring it,pack,DP,ok,name-en-publishable/1
+DP.D.344,«Нет данных» ≠ «Давно нет активности» — два взаимоисключающих сигнала строки вместо одной смазанной пометки «требует внимания»,'No data' ≠ 'stale activity' — two mutually exclusive row flags instead of one blurred 'needs attention' label,pack,DP,ok,name-en-publishable/1
+DP.D.345,"openWorldHint=false — свойство досягаемости инструмента для планировщика модели, не обещание безопасности; «не запрещено» ≠ «безопасно» для анонимного доступа","openWorldHint=false is a tool-reachability property for the model's planner, not a safety promise; 'not forbidden' ≠ 'safe' for anonymous access",pack,DP,ok,name-en-publishable/1
+DP.D.346,Регистратор домена ≠ DNS ≠ Хостинг ≠ Почта — четыре независимо заменяемые услуги,Domain registrar ≠ DNS ≠ Hosting ≠ Mail — four independently replaceable services,pack,DP,ok,name-en-publishable/1
+DP.D.347,Affordance для ещё не подключённого backend показывает явное нерабочее состояние — не тихий no-op и не имитация ответа,An affordance for a not-yet-connected backend shows an explicit unavailable state — not a silent no-op and not a simulated response,pack,DP,ok,name-en-publishable/1
+DP.D.348,"«Страница» и «MCP-ответ» — два адаптера одного сценария онбординга, не два сценария","\""Page\"" and \""MCP response\"" are two adapters of one onboarding scenario, not two scenarios",pack,DP,ok,name-en-publishable/1
+DP.D.349,Семантический допуск изменения (change_admitted) ≠ разрешение действовать для эксклюзивного ресурса (allocation_confirmed),Semantic admission of a change is not the same as permission to act on an exclusive resource,pack,DP,ok,name-en-publishable/1
+DP.D.350,Проигрыш CAS-гонки (status_conflict) ≠ автоматический переход ресурса в заблокированное состояние,Losing a CAS race (status_conflict) is not the same as an automatic transition to a blocked state,pack,DP,ok,name-en-publishable/1
+DP.D.351,Историческая выписка состояния ≠ подлежит ретроактивной инвалидации при более позднем факте,A historical state snapshot is not retroactively invalidated by a later fact,pack,DP,ok,name-en-publishable/1
+DP.D.352,"Флаг настройки (текущий снимок) ≠ журнал событий (история изменений) — какой из двух нужен, решает вопрос, а не привычка",Settings flag (current snapshot) ≠ event log (change history) — the question being answered decides which one is needed,pack,DP,ok,name-en-publishable/1
+DP.D.353,Осознанный барьер автоматизации (Decision Gate) ≠ Пробел автоматизации,Deliberate automation barrier (Decision Gate) ≠ Automation gap,pack,DP,ok,name-en-publishable/1
+DP.D.354,"Существование MCP-тула ≠ подтверждённая готовность интеграции: контракт (входной идентификатор, формат ответа) для конкретного места использования требует отдельной проверки","An existing MCP tool ≠ confirmed integration readiness: the contract (input identifier, response shape) for a specific call site needs separate verification",pack,DP,ok,name-en-publishable/1
+DP.D.356,"Шлюз ПЕРЕД несколькими самостоятельными идентичностями (отвергнут) ≠ агрегатор КАК собственная новая идентичность (принятый, дважды реализованный паттерн)","A gateway IN FRONT OF several already-independent identities (rejected) is not the same as an aggregator AS its own new identity (an accepted, twice-implemented pattern)",pack,DP,ok,name-en-publishable/1
+DP.D.357,"Проверка «функция определена» (declare -f) подтверждает загрузку библиотеки, а не то, что маршрут записи, который функция реализует, фактически работает","A \""function is defined\"" check (declare -f) confirms the library loaded, not that the write route this function implements actually works",pack,DP,ok,name-en-publishable/1
+DP.D.359,"Join-ключ между записями о сессии — поле с содержимым (`file:`), а не поле-метка (`slug:`)","Session-record join key is the content field (`file:`), not the label field (`slug:`)",pack,DP,ok,name-en-publishable/1
+DP.D.360,Маршрутизация отправки по типу решения (обязательное по сроку vs инициативное) ≠ маршрутизация по каналу или типу события,Routing a send by decision type (deadline-bound vs initiative) ≠ routing by channel or event type,pack,DP,ok,name-en-publishable/1
+DP.D.361,Новый писатель: существующий контракт кандидата ≠ отдельный канал,New writer: existing candidate contract versus a separate channel,pack,DP,ok,name-en-publishable/1
+DP.D.362,Триггер пересмотра решения — конкретное будущее решение/событие ≠ расплывчатое «позже»,A decision's revisit trigger is a concrete future decision/event ≠ a vague 'later,pack,DP,ok,name-en-publishable/1
+DP.D.363,Право на материал (разрешение правообладателя) ≠ покрытие вычислений (оплата индекса/запросов) — две независимые оси доступа,Content permission and compute coverage are distinct conceptual axes,pack,DP,ok,name-en-publishable/1
+DP.D.364,Отозванное основание доступа не заменяется другим молча,Revoked access basis requires explicit reassessment,pack,DP,ok,name-en-publishable/1
+DP.D.365,Канал доставки конфигурации определяется её управлением,Configuration delivery follows its actual management channel,pack,DP,ok,name-en-publishable/1
+DP.D.366,Чтение факта через общий вызов не устанавливает владение им,Reading a fact through a shared call does not establish ownership,pack,DP,ok,name-en-publishable/1
+DP.D.367,Учёт реестров не равен обнаружению и предотвращению коллизий номеров,Registry cataloging differs from numbering collision detection and prevention,pack,DP,ok,name-en-publishable/1
+DP.D.368,"Временный allowlist-мостик ≠ архитектура допуска: расширение мостика — решение пилота, не рутинная правка","A temporary allowlist bridge ≠ the access-control architecture: widening the bridge is a pilot decision, not a routine change",pack,DP,ok,name-en-publishable/1
+DP.D.369,Опубликованное подключение ≠ личное dev-подключение с тем же отображаемым именем,Published connection ≠ personal dev connection under the same display name,pack,DP,ok,name-en-publishable/1
+DP.D.370,Закрытый список имён причин обхода ≠ проверка права вызывающего,A closed whitelist of bypass-reason names ≠ authorization of the caller,pack,DP,ok,name-en-publishable/1
+DP.D.371,Отношение сведений к работе ≠ вид сведений,Relation of information to a work ≠ kind of information,pack,DP,ok,name-en-publishable/1
+DP.D.372,Показ не доказывает освоение,Showing does not prove mastery,pack,DP,ok,name-en-publishable/1
+DP.D.373,Различать условия услуги и четыре вопроса о её исполнении,Distinguish service conditions from four execution questions,pack,DP,ok,name-en-publishable/1
+DP.D.374,Своя копия и новый запрос к сервису,An own copy and a new service request,pack,DP,ok,name-en-publishable/1
+DP.D.376,Агрегатор ≠ нейтральный посредник: он входит в бюджет потока наравне с источниками,An aggregator is not a neutral intermediary: it counts toward the stream budget like any source,pack,DP,ok,name-en-publishable/1
+DP.D.378,Текст совпал ≠ код сошёлся,Matching text ≠ converged code,pack,DP,ok,name-en-publishable/1
+DP.D.380,"Гейт до действия ≠ гейт после действия: точка встройки определяет, может ли он что-либо запретить",Pre-action gate ≠ post-action gate: the hook point decides whether it can forbid anything,pack,DP,ok,name-en-publishable/1
+DP.D.381,Остановка в ожидании человека ≠ успешное завершение,Stopped waiting for a human decision ≠ completed successfully,pack,DP,ok,name-en-publishable/1
+DP.D.384,Поле записи каталога для ИИ: строгий отбор ≠ смысловой поиск ≠ отдача ИИ человека,A catalog record field served to an AI: strict filter ≠ semantic index ≠ text delivered to the user's AI,pack,DP,ok,name-en-publishable/1
+DP.D.385,"Копия индекса на читателя ≠ копия на источник: у личного источника они совпадают, у общего расходятся",A per-reader index copy is not a per-source copy: they coincide for a single-owner source and diverge for a shared one,pack,DP,ok,name-en-publishable/1
+DP.D.386,Исходный код ≠ Промпт,Source code ≠ Prompt,pack,DP,ok,name-en-publishable/1
+DP.D.387,Род сущности ≠ Роль в работе,Entity kind ≠ Role in a work,pack,DP,ok,name-en-publishable/1
+DP.D.388,Предписание ≠ Вход,Prescription ≠ Input,pack,DP,ok,name-en-publishable/1
+DP.D.389,Версия навыков разработчика ≠ Общая версия для других агентов,Developer skill version ≠ Shared agent version,pack,DP,ok,name-en-publishable/1
+DP.ECON.001,Points Engine — движок начисления баллов,Points Engine,pack,DP,ok,name-en-publishable/1
+DP.EXOCORTEX.001,Модульный экзокортекс,Modular Exocortex,pack,DP,ok,name-en-publishable/1
+DP.IWE.001,Intellectual Work Environment (IWE),Intellectual Work Environment (IWE),pack,DP,ok,name-en-publishable/1
+DP.IWE.002,IWE Template & Setup,IWE Template & Setup,pack,DP,ok,name-en-publishable/1
+DP.IWE.003,Gateway-архитектура IWE,IWE Gateway Architecture,pack,DP,ok,name-en-publishable/1
+DP.IWE.004,Интерфейсы IWE — различения клиентов,IWE Interfaces — Client Distinctions,pack,DP,ok,name-en-publishable/1
+DP.IWE.011,IWE Runtime Host Contract,Host contract,pack,DP,ok,name-en-publishable/1
+DP.IWE.013,Архитектура IWE,IWE Architecture,pack,DP,ok,name-en-publishable/1
+DP.KR.001,Маршрутизация знаний IWE,IWE Knowledge Routing,pack,DP,ok,name-en-publishable/1
+DP.MAP.001,Pack Navigation Map,Pack Navigation Map,pack,DP,ok,name-en-publishable/1
+DP.MAP.002,IWE Service Catalog,IWE Service Catalog,pack,DP,ok,name-en-publishable/1
+DP.MAP.003,Guide Pipeline Source Map,Guide Pipeline Source Map,pack,DP,ok,name-en-publishable/1
+DP.MAP.005,Потребности,Needs,pack,DP,ok,name-en-publishable/1
+DP.METHOD.010,Kinds + Owner Roles,Kinds + Owner Roles,pack,DP,ok,name-en-publishable/1
+DP.METHOD.020,Траектория развития Созидателя,Creator Development Trajectory,pack,DP,ok,name-en-publishable/1
+DP.METHOD.053,Метод извлечения НЭП (Неудовлетворённость / Эмоция / Проблема),DEP Extraction Method,pack,DP,ok,name-en-publishable/1
+DP.METHOD.263,Разбор завершённой сессии по отношениям сведений к работе,Reviewing a completed session by information-to-work relations,pack,DP,ok,name-en-publishable/1
+DP.METHOD.264,Проверка готовности агента перед работой,Agent work-entry readiness check,pack,DP,ok,name-en-publishable/1
+DP.METHOD.265,Принципы формирования структуры репозитория,Repository structure principles,pack,DP,ok,name-en-publishable/1
+DP.NAV.001,Навигация знаний,Knowledge Navigation,pack,DP,ok,name-en-publishable/1
+DP.ROLE.001,ИИ-системы,AI Systems,pack,DP,ok,name-en-publishable/1
+DP.ROLE.032,Регистратор событий,Event Ingester,pack,DP,ok,name-en-publishable/1
+DP.ROLE.034,Начислитель баллов,Rewards Projector,pack,DP,ok,name-en-publishable/1
+DP.ROLE.035,Сторож исправности,Platform Observer,pack,DP,ok,name-en-publishable/1
+DP.ROLE.037,Учётчик работы,Work Recorder,pack,DP,ok,name-en-publishable/1
+DP.ROLE.038,Подборщик инструментов,MCP Tool Consumer,pack,DP,ok,name-en-publishable/1
+DP.ROLE.039,Соработник,Peer Agent,pack,DP,ok,name-en-publishable/1
+DP.ROLE.040,Распорядитель подключений,OAuth Orchestrator,pack,DP,ok,name-en-publishable/1
+DP.ROLE.044,Почтальон,Postman,pack,DP,ok,name-en-publishable/1
+DP.ROLE.045,Диспетчер задач агентов,Agent Task Dispatcher,pack,DP,ok,name-en-publishable/1
+DP.ROLE.047,Архивариус решений,Trace Recorder,pack,DP,ok,name-en-publishable/1
+DP.ROLE.048,Воспроизводитель сессий,Replay Engine,pack,DP,ok,name-en-publishable/1
+DP.ROLE.049,Координатор путей,Path Coordinator,pack,DP,ok,name-en-publishable/1
+DP.ROLE.050,Старатель паттернов,Pattern Miner,pack,DP,ok,name-en-publishable/1
+DP.ROLE.051,Погаситель бонусов,Points Redeemer,pack,DP,ok,name-en-publishable/1
+DP.ROLE.054,R30 Аналитик ограничений,Constraint Analyst,pack,DP,ok,name-en-publishable/1
+DP.ROLE.055,Агент поддержки IWE,Helpdesk Support Agent,pack,DP,ok,name-en-publishable/1
+DP.ROLE.056,R32 Мейнтейнер скиллов,Skill Maintainer,pack,DP,ok,name-en-publishable/1
+DP.ROLE.057,R33 Автор скилла,Skill Author,pack,DP,ok,name-en-publishable/1
+DP.ROLE.058,R?? Артефактор-Постановщик,R?? Task Formulator,pack,DP,ok,name-en-publishable/1
+DP.ROLE.059,Маршрутизатор задач,Task Router,pack,DP,ok,name-en-publishable/1
+DP.ROLE.060,Презентатор,R60 Presenter,pack,DP,ok,name-en-publishable/1
+DP.ROLE.061,External Session Adapter,External Session Adapter,pack,DP,ok,name-en-publishable/1
+DP.ROLE.064,Сторож новых задач (issue watcher),Issue watcher,pack,DP,ok,name-en-publishable/1
+DP.ROLE.067,Онбордер,Onboarder,pack,DP,ok,name-en-publishable/1
+DP.ROLE.073,Хранитель реестра стилей,Style Registry Keeper,pack,DP,ok,name-en-publishable/1
+DP.ROLE.074,Диспетчер стилей,Style Dispatcher,pack,DP,ok,name-en-publishable/1
+DP.ROLE.075,Распорядитель доставки,Delivery Arbiter,pack,DP,ok,name-en-publishable/1
+DP.ROLE.079,Распорядитель агентных сессий,Bot Agent Session Orchestrator,pack,DP,ok,name-en-publishable/1
+DP.ROLE.083,Выдающий пропуска,External Access Grantor,pack,DP,ok,name-en-publishable/1
+DP.ROLE.088,Маршрутизатор знаний,Knowledge Router,pack,DP,ok,name-en-publishable/1
+DP.ROLE.091,Сторож данных (data-gap watchdog),Data-gap watchdog,pack,DP,ok,name-en-publishable/1
+DP.ROLE.092,Аудитор знаний (knowledge-audit watchdog),Knowledge-audit watchdog,pack,DP,ok,name-en-publishable/1
+DP.ROLE.093,Декомпозитор источника (source decomposer),Source decomposer,pack,DP,ok,name-en-publishable/1
+DP.ROLE.097,Следователь (Causal Investigator),Causal Investigator,pack,DP,ok,name-en-publishable/1
+DP.ROLE.099,Свидетель стенограммы (Transcript Witness),Transcript Witness,pack,DP,ok,name-en-publishable/1
+DP.ROLE.100,Публикатор материалов практикума (Practicum Materials Publisher),Practicum Materials Publisher,pack,DP,ok,name-en-publishable/1
+DP.ROLE.101,Оператор публичного ИИ-помощника МИМ,Public MIM AI Helper Operator,pack,DP,ok,name-en-publishable/1
+DP.ROLE.102,Сторож намерения (intent-gate watchdog),Intent-gate watchdog,pack,DP,ok,name-en-publishable/1
+DP.ROLE.103,Верификатор допуска (admission class verifier),Admission class verifier,pack,DP,ok,name-en-publishable/1
+DP.ROLE.104,Исполнитель работы,Work Executor,pack,DP,ok,name-en-publishable/1
+DP.ROLE.105,Загрузчик контекста,Context Loader,pack,DP,ok,name-en-publishable/1
+DP.ROLE.106,Защитник секретов,Secrets Guard,pack,DP,ok,name-en-publishable/1
+DP.ROLE.107,Контролёр реестров,Registry Controller,pack,DP,ok,name-en-publishable/1
+DP.ROLE.108,Фоновый дежурный,Background Attendant,pack,DP,ok,name-en-publishable/1
+DP.ROLE.109,Техосмотрщик,Installation Inspector,pack,DP,ok,name-en-publishable/1
+DP.ROLE.110,Координатор агентов,Agent Coordinator,pack,DP,ok,name-en-publishable/1
+DP.ROLE.111,Доставщик обновлений,Update Deliverer,pack,DP,ok,name-en-publishable/1
+DP.ROLE.112,Загрузчик знаний,Knowledge Loader,pack,DP,ok,name-en-publishable/1
+DP.ROLE.113,Контролёр ясности,Clarity Controller,pack,DP,ok,name-en-publishable/1
+DP.ROLE.114,Табло работы,Work Board,pack,DP,ok,name-en-publishable/1
+DP.ROLE.115,Учётчик времени,Time Recorder,pack,DP,ok,name-en-publishable/1
+DP.ROLE.116,Профилировщик,Profiler,pack,DP,ok,name-en-publishable/1
+DP.ROLE.118,Детектор,Detector,pack,DP,ok,name-en-publishable/1
+DP.ROLE.119,Учёт рассуждений агента,Agent Reasoning Log,pack,DP,ok,name-en-publishable/1
+DP.ROLE.120,Выпускающий,Release Owner,pack,DP,ok,name-en-publishable/1
+DP.ROLE.121,Переводчик,Translator,pack,DP,ok,name-en-publishable/1
+DP.ROLE.122,Вестник,Herald (notification subsystem),pack,DP,ok,name-en-publishable/1
+DP.ROLE.123,Приёмщик,Release Receiver,pack,DP,ok,name-en-publishable/1
+DP.ROLE.124,Планировщик выпусков,Release Scheduler,pack,DP,ok,name-en-publishable/1
+DP.ROLE.125,Диспетчер очереди,Delivery Queue Dispatcher,pack,DP,ok,name-en-publishable/1
+DP.ROLE.126,Учётчик доставки,Delivery Recorder,pack,DP,ok,name-en-publishable/1
+DP.ROLE.127,Визионер,Visionary,pack,DP,ok,name-en-publishable/1
+DP.ROLE.128,Камердинер,Valet,pack,DP,ok,name-en-publishable/1
+DP.ROLE.129,Переводчик для ИИ-агентов,AI Agent Translator,pack,DP,ok,name-en-publishable/1
+DP.ROLE.130,Часовщик,Clockmaker,pack,DP,ok,name-en-publishable/1
+DP.RUNBOOK.001,Runbook: Aist Bot Errors,Runbook: Aist Bot Errors,pack,DP,ok,name-en-publishable/1
+DP.SC.001,Планирование дня,Day Planning,pack,DP,ok,name-en-publishable/1
+DP.SC.002,Планирование и ревью недели,Week Planning and Review,pack,DP,ok,name-en-publishable/1
+DP.SC.003,Обучение и развитие,Learning and Development,pack,DP,ok,name-en-publishable/1
+DP.SC.004,Фиксация и экстракция знаний,Knowledge Capture and Extraction,pack,DP,ok,name-en-publishable/1
+DP.SC.005,Публикация контента,Content Publishing,pack,DP,ok,name-en-publishable/1
+DP.SC.006,Автоматическое обслуживание,Automatic Maintenance,pack,DP,ok,name-en-publishable/1
+DP.SC.007,Триаж и техдолг,Triage and technical debt,pack,DP,ok,name-en-publishable/1
+DP.SC.008,Самовосстановление,Self-healing,pack,DP,ok,name-en-publishable/1
+DP.SC.009,Аналитика и метрики,Analytics and Metrics,pack,DP,ok,name-en-publishable/1
+DP.SC.010,Рабочий ритм (ОРЗ),Work Rhythm (ORZ),pack,DP,ok,name-en-publishable/1
+DP.SC.011,Стратегирование и Планирование,Strategizing,pack,DP,ok,name-en-publishable/1
+DP.SC.012,Онбординг,Onboarding,pack,DP,ok,name-en-publishable/1
+DP.SC.013,Рабочая сессия с Claude Code,Work Session with Claude Code,pack,DP,ok,name-en-publishable/1
+DP.SC.014,Формализация знаний (Pack),Knowledge Formalization (Pack),pack,DP,ok,name-en-publishable/1
+DP.SC.015,Развитие системы (DS),System Development (DS),pack,DP,ok,name-en-publishable/1
+DP.SC.016,Коллективное управление рабочими продуктами,Collective Work Product Management,pack,DP,ok,name-en-publishable/1
+DP.SC.017,Адаптивное задание на день,Adaptive Daily Assignment,pack,DP,ok,name-en-publishable/1
+DP.SC.018,Переход T3 → T4 (присоединение к git),T3 → T4 Transition (Joining Git),pack,DP,ok,name-en-publishable/1
+DP.SC.019,Автономная работа IWE (Cloud Runtime),Exocortex Update,pack,DP,ok,name-en-publishable/1
+DP.SC.020,Персональная программа развития,Personal Development Program,pack,DP,ok,name-en-publishable/1
+DP.SC.021,Свои знания в ИИ-клиенте через сервер МИМ с подпиской (Россия),Your own knowledge in an AI client through the MIM subscription server (Russia),pack,DP,ok,name-en-publishable/1
+DP.SC.026,Мониторинг поведения агента,Agent Behavior Monitoring,pack,DP,ok,name-en-publishable/1
+DP.SC.028,Семиотическое качество Pack,Pack Semiotic Quality,pack,DP,ok,name-en-publishable/1
+DP.SC.033,Целостность состояний РП,Work Product Lifecycle Integrity,pack,DP,ok,name-en-publishable/1
+DP.SC.034,Local MCP Gateway для multi-agent VS Code,Local MCP Gateway for multi-agent VS Code,pack,DP,ok,name-en-publishable/1
+DP.SC.035,Peer-agent choreography (turn-based координация),Peer-agent choreography (turn-based coordination),pack,DP,ok,name-en-publishable/1
+DP.SC.041,Индикатор мультипликатора IWE в характеристике мастерства,IWE Multiplier Indicator in Mastery Characteristic,pack,DP,ok,name-en-publishable/1
+DP.SC.045,Анализ ограничения системы (TOC),Constraint Analysis (TOC),pack,DP,ok,name-en-publishable/1
+DP.SC.046,Runtime-цикл IWE (open → work → close),IWE Runtime Cycle (open → work → close),pack,DP,ok,name-en-publishable/1
+DP.SC.047,Презентация к публичному событию,Presentation for Public Event,pack,DP,ok,name-en-publishable/1
+DP.SC.048,Создатель паков,Pack Creator,pack,DP,ok,name-en-publishable/1
+DP.SC.049,Менеджер оргразвития,Organizational Development Manager,pack,DP,ok,name-en-publishable/1
+DP.SC.053,Локальная сборка персонального руководства (приватный IWE-контур),Local personal guide assembly (private IWE contour),pack,DP,ok,name-en-publishable/1
+DP.SC.055,Разметка пользовательской базы знаний по типам данных,Personal knowledge base type structuring,pack,DP,ok,name-en-publishable/1
+DP.SC.056,Портативная сборка персонального руководства без серверов,"Portable personal guide generation, zero servers",pack,DP,ok,name-en-publishable/1
+DP.SC.057,Маршрутизация знаний пользователя,User knowledge routing,pack,DP,ok,name-en-publishable/1
+DP.SC.058,Route skill — маршрутизация материала пользователя,Material routing via /route skill,pack,DP,ok,name-en-publishable/1
+DP.SC.060,Живой доступ guide-kit к курируемым материалам платформы,Live guide-kit access to curated platform materials,pack,DP,ok,name-en-publishable/1
+DP.SC.062,Публикация курируемого манифеста в исследовательский репозиторий iwesys,Curated manifest publish to an iwesys research repository,pack,DP,ok,name-en-publishable/1
+DP.SC.063,Agent connect & select (простое подключение и выбор агента),Agent connect & select,pack,DP,ok,name-en-publishable/1
+DP.SC.065,Декомпозиция прикладных источников,Applied source decomposition,pack,DP,ok,name-en-publishable/1
+DP.SC.066,honest-rung-labelling,Honest rung labelling for development claims,pack,DP,ok,name-en-publishable/1
+DP.SC.069,synthetic-media-for-personal-brand,Synthetic media for personal brand content,pack,DP,ok,name-en-publishable/1
+DP.SC.070,Персональная программа развития по ступеням (редакция для этапов S0–S3),Personal Development Program by Stages,pack,DP,ok,name-en-publishable/1
+DP.SC.101,Вход и онбординг на платформе,Platform Entry and Onboarding,pack,DP,ok,name-en-publishable/1
+DP.SC.102,Непрерывное обучение,Continuous Learning,pack,DP,ok,name-en-publishable/1
+DP.SC.103,Работа над целевыми системами,Work on Target Systems,pack,DP,ok,name-en-publishable/1
+DP.SC.104,"Адаптивная персонализация через Персону, Память и Проекцию",Adaptive Personalization via Digital Twin,pack,DP,ok,name-en-publishable/1
+DP.SC.105,Экономика вклада — баллы и репутация,Contribution Economy — Points and Reputation,pack,DP,ok,name-en-publishable/1
+DP.SC.106,Сообщество и культурная диффузия,Community and Cultural Diffusion,pack,DP,ok,name-en-publishable/1
+DP.SC.107,Мультиповерхностный доступ,Multi-Surface Access,pack,DP,ok,name-en-publishable/1
+DP.SC.108,Формирование команд,Team Formation,pack,DP,ok,name-en-publishable/1
+DP.SC.109,Масштабирование — Global Core + Local Edge,Scaling — Global Core + Local Edge,pack,DP,ok,name-en-publishable/1
+DP.SC.110,Управление потоками и наставничество,Stream Management and Mentoring,pack,DP,ok,name-en-publishable/1
+DP.SC.111,Назначение на позицию,Position Assignment,pack,DP,ok,name-en-publishable/1
+DP.SC.112,Подписка и оплата,Subscription and Payment,pack,DP,ok,name-en-publishable/1
+DP.SC.113,Авторство и Revenue Sharing,Authorship and Revenue Sharing,pack,DP,ok,name-en-publishable/1
+DP.SC.114,CRM и работа с участниками,CRM and Participant Management,pack,DP,ok,name-en-publishable/1
+DP.SC.115,Маркетинг и привлечение,Marketing and Acquisition,pack,DP,ok,name-en-publishable/1
+DP.SC.116,Уведомления и nudges,Notifications and Nudges,pack,DP,ok,name-en-publishable/1
+DP.SC.117,Асинхронная проверка и обсуждение ДЗ,Async Homework Review and Discussion,pack,DP,ok,name-en-publishable/1
+DP.SC.118,Ассистент упоминаний в каналах,Channel Mention Assistant,pack,DP,ok,name-en-publishable/1
+DP.SC.119,Рабочее пространство из браузера,Browser-Based Workspace,pack,DP,ok,name-en-publishable/1
+DP.SC.133,Симулятор траектории Созидателя,Creator trajectory simulator,pack,DP,ok,name-en-publishable/1
+DP.SC.134,Доставка отправления адресату,Delivery of a parcel to its addressee,pack,DP,ok,name-en-publishable/1
+DP.SC.152,Анализ ограничения ИТ-платформы (platform-bottleneck),Platform Constraint Analysis,pack,DP,ok,name-en-publishable/1
+DP.SC.153,Скилл-система IWE,IWE Skill System,pack,DP,ok,name-en-publishable/1
+DP.SC.154,Мульти-агентная диалоговая сессия,Multi-agent conversational session,pack,DP,ok,name-en-publishable/1
+DP.SC.159,Маршрутизатор задач IWE,IWE Task Router,pack,DP,ok,name-en-publishable/1
+DP.SC.160,Артефактор-Постановщик задач IWE,IWE Task Formulator,pack,DP,ok,name-en-publishable/1
+DP.SC.161,Session Memory Injector,Session Memory Injector,pack,DP,ok,name-en-publishable/1
+DP.SC.162,External Session Request,External Working Session,pack,DP,ok,name-en-publishable/1
+DP.SC.164,Доставка персонального руководства пилоту,Personal guide delivery,pack,DP,ok,name-en-publishable/1
+DP.SC.166,Сторож новых задач — ежедневный дайджест в Telegram,Issue watcher — daily new-issues digest,pack,DP,ok,name-en-publishable/1
+DP.SC.168,Онбординг платформы — зонтичное обещание,Platform Onboarding Umbrella Promise,pack,DP,ok,name-en-publishable/1
+DP.SC.173,Реестр языковых стилей,Language Style Registry,pack,DP,ok,name-en-publishable/1
+DP.SC.174,Диспетчер контекста стилей,Style Context Dispatcher,pack,DP,ok,name-en-publishable/1
+DP.SC.175,Выбор стиля пользователем,User Style Selection,pack,DP,ok,name-en-publishable/1
+DP.SC.176,Табло показателей пользователя,User Indicator Dashboard,pack,DP,ok,name-en-publishable/1
+DP.SC.177,Приём выпуска и решение о доставке,Release intake and delivery decision,pack,DP,ok,name-en-publishable/1
+DP.SC.202,agent-final-text-authenticity,Agent final-text authenticity,pack,DP,ok,name-en-publishable/1
+DP.SC.204,Гейт объявления намерения агента (pre-action intent gate),Agent intent pre-action gate,pack,DP,ok,name-en-publishable/1
+DP.SC.205,Верификатор реестра классов допуска,Admission class registry verifier,pack,DP,ok,name-en-publishable/1
+DP.SC.207,Человек видит и отзывает согласие на учёт и показ своих данных,Person sees and revokes consent to tracking and display of own data,pack,DP,ok,name-en-publishable/1
+DP.SC.209,Переход на новый адрес подключения без потери входа,Moving to a new connection address without losing sign-in,pack,DP,ok,name-en-publishable/1
+DP.SC.210,Уход с платформы с удалением и выгрузкой своих данных,Leaving the platform with deletion and export of own data,pack,DP,ok,name-en-publishable/1
+DP.SC.211,Проверенный релиз шаблона IWE через Выпускающего,Verified IWE template release through the Release Owner,pack,DP,ok,name-en-publishable/1
+DP.SC.212,"Гость понимает, что предлагает экосистема, и делает следующий шаг",Guest understands what the ecosystem offers and takes the next step,pack,DP,ok,name-en-publishable/1
+DP.SC.213,Несколько ИИ-агентов работают на одного человека без столкновений и на виду,Several AI agents work for one person without collisions and in plain sight,pack,DP,ok,name-en-publishable/1
+DP.SC.214,"Постоянная ИИ-личность, которую узнаёшь и которая не теряет себя",A persistent AI persona you recognise and that does not lose itself,pack,DP,ok,name-en-publishable/1
+DP.SC.215,Работа не останавливается при блокировке клиента или смене модели,Work continues when the AI client is blocked or the model changes,pack,DP,ok,name-en-publishable/1
+DP.SC.216,Знания автора подключаются к чужому ИИ по правилам автора,An author's knowledge connects to someone else's AI on the author's terms,pack,DP,ok,name-en-publishable/1
+DP.SC.217,Гипотеза не теряется и сверяется,A hypothesis is not lost and gets verified,pack,DP,ok,name-en-publishable/1
+DP.SC.218,Свои данные устройств и сервисов — в IWE под согласием человека,Own device and service data in IWE under the person's consent,pack,DP,ok,name-en-publishable/1
+DP.SC.219,Участник проходит опрос и получает заключение,A participant takes a survey and gets a conclusion,pack,DP,ok,name-en-publishable/1
+DP.SC.220,Разбор закрытого чата по запросу,Closed chat digest on request,pack,DP,ok,name-en-publishable/1
+DP.SC.221,Человек понимает устройство своей IWE и находит нужный реестр,A person understands how their IWE is arranged and finds the needed registry,pack,DP,ok,name-en-publishable/1
+DP.SC.222,Команда находит свои рабочие материалы,The team finds its working materials,pack,DP,ok,name-en-publishable/1
+DP.SC.223,Свои знания в ИИ-клиенте через сервер Aisystant с подпиской (мир),Your own knowledge in an AI client through the Aisystant subscription server (world),pack,DP,ok,name-en-publishable/1
+DP.SC.225,Управляемый выпуск пилотного и продового бота,Managed release of the pilot and production bot,pack,DP,ok,name-en-publishable/1
+DP.SC.226,Поток задач из интервью пользователей,Task stream from user interviews,pack,DP,ok,name-en-publishable/1
+DP.SC.227,Использование IWE видно по каналам и доступу,IWE usage is visible by channel and access tier,pack,DP,ok,name-en-publishable/1
+DP.SC.228,Рейтинг с согласием участника,Ranking with participant consent,pack,DP,ok,name-en-publishable/1
+DP.SC.229,Свои уведомления и виджеты,Own notifications and widgets,pack,DP,ok,name-en-publishable/1
+DP.SC.230,Утверждённые английские имена в текстах,Approved English names in texts,pack,DP,ok,name-en-publishable/1
+DP.SC.231,Новые возможности каждый день — в свою деятельность,Daily new possibilities turned into own activity,pack,DP,ok,name-en-publishable/1
+DP.SC.232,Утреннее приветствие,Morning greeting,pack,DP,ok,name-en-publishable/1
+DP.SC.233,Путь к своей ИИ-среде,Path to your own AI environment,pack,DP,ok,name-en-publishable/1
+DP.SC.234,Десятки и сотни одновременных сессий людей и агентов,Tens and hundreds of simultaneous sessions started by people and agents,pack,DP,ok,name-en-publishable/1
+DP.SC.235,Работа возобновляется после смены ответственного человека,Work resumes after the responsible person changes,pack,DP,ok,name-en-publishable/1
+DP.SC.236,Результаты параллельных сессий собираются в одну версию,Results of parallel sessions are assembled into one consistent version,pack,DP,ok,name-en-publishable/1
+DP.SC.237,Видно состояние дела,The state of the work item is visible,pack,DP,ok,name-en-publishable/1
+DP.SC.238,После приёмки сохраняется способ со свидетельствами,The method and its evidence are kept after acceptance,pack,DP,ok,name-en-publishable/1
+DP.SC.NNN,"{""Название обещания""}",{Service Promise Name},pack,DP,ok,name-en-publishable/1
+DP.SOTA.001,DDD Strategic (Khononov),DDD Strategic (Khononov),pack,DP,ok,name-en-publishable/1
+DP.SOTA.002,Context Engineering,Context Engineering,pack,DP,ok,name-en-publishable/1
+DP.SOTA.003,Open API Specifications,Open API Specifications,pack,DP,ok,name-en-publishable/1
+DP.SOTA.004,GraphRAG + Knowledge Graphs,GraphRAG + Knowledge Graphs,pack,DP,ok,name-en-publishable/1
+DP.SOTA.005,AI-Native Org Design,AI-Native Org Design,pack,DP,ok,name-en-publishable/1
+DP.SOTA.006,Agentic Development,Agentic Development,pack,DP,ok,name-en-publishable/1
+DP.SOTA.007,AI-Accelerated Ontology Engineering,AI-Accelerated Ontology Engineering,pack,DP,ok,name-en-publishable/1
+DP.SOTA.008,Real-Time Knowledge Capture,Real-Time Knowledge Capture,pack,DP,ok,name-en-publishable/1
+DP.SOTA.009,Knowledge-Based User Models (Persona / Memory / Projection),Knowledge-Based Digital Twins,pack,DP,ok,name-en-publishable/1
+DP.SOTA.010,DSL → DSLM Evolution,DSL → DSLM Evolution,pack,DP,ok,name-en-publishable/1
+DP.SOTA.011,Coupling Model (Khononov 2024),Coupling Model (Khononov 2024),pack,DP,ok,name-en-publishable/1
+DP.SOTA.012,Multi-Representation Knowledge Architecture,Multi-Representation Knowledge Architecture,pack,DP,ok,name-en-publishable/1
+DP.SOTA.013,World Models,World Models,pack,DP,ok,name-en-publishable/1
+DP.SOTA.014,MCP как де-факто стандарт 2026,MCP as De Facto Standard 2026,pack,DP,ok,name-en-publishable/1
+DP.SOTA.015,AI/LLM System Observability (3+1 Framework),AI/LLM System Observability (3+1 Framework),pack,DP,ok,name-en-publishable/1
+DP.SOTA.016,Database-per-Service (паттерн изоляции данных),Database-per-Service (Data Isolation Pattern),pack,DP,ok,name-en-publishable/1
+DP.SOTA.017,Концептуальные графы — мировой опыт,Concept Graphs — World Experience,pack,DP,ok,name-en-publishable/1
+DP.SOTA.037,"Публичная веб-поверхность MCP-сервера знаний для ИИ-агентов и людей: llms.txt, text/plain, атрибуция по белому списку","Public web surface of a knowledge MCP server for AI agents and humans: llms.txt, text/plain, whitelist attribution",pack,DP,ok,name-en-publishable/1
+DP.SOTA.039,GitHub branch protection: DELETE снимает профиль защиты целиком и необратимо — восстановление требует заранее сохранённого снимка,GitHub branch protection: DELETE removes the whole protection profile irrecoverably — restoration requires a snapshot saved in advance,pack,DP,ok,name-en-publishable/1
+DP.SOTA.040,"Релиз — переключатель версии договора, а не остановка выкатов; договор с поставщиком инструментов проверяется контрактными тестами потребителя","Release is a version switch, not a deployment freeze; the tool-provider contract is verified by consumer-driven contract tests",pack,DP,ok,name-en-publishable/1
+DP.SOTA.041,"GitHub Actions schedule: время в cron — самый ранний момент старта, а не гарантия; срок, обещанный человеку, считать от измеренных стартов","GitHub Actions schedule: the cron time is the earliest start, not a guarantee; derive human-facing deadlines from measured start times",pack,DP,ok,name-en-publishable/1
+DP.SOTA.042,"claude.ai, по отчёту в трекере, не передаёт модели общую инструкцию MCP-сервера: правила, без которых сценарий ломается, класть в описания операций",claude.ai reportedly does not pass the MCP server instructions to the model: put scenario-critical rules into tool descriptions,pack,DP,ok,name-en-publishable/1
+DP.SOTA.043,"Фоновый Claude в недоверенном рабочем каталоге, по наблюдению автора прогона, не применяет permissions.allow из настроек проекта: стенд зеркалит разрешения флагом --allowedTools",Headless Claude in an untrusted workspace was observed not to apply project permissions.allow; benches mirror permissions with --allowedTools,pack,DP,ok,name-en-publishable/1
+DP.SOTA.044,Виджеты Telegram Bot API 10.4: HTML-интерфейс в сообщении с обновлением данных,Telegram Bot API 10.4 widgets: an HTML interface in a message with data updates,pack,DP,ok,name-en-publishable/1
+DP.SYS.001,Детерминированные системы,Deterministic Systems,pack,DP,ok,name-en-publishable/1
+DP.TERM.w-рефлексия,W-рефлексия,W-reflection,pack,DP,ok,name-en-publishable/1
+DP.TERM.активный-вывод,Активный вывод,Active Inference,pack,DP,ok,name-en-publishable/1
+DP.TERM.беспокойство,Беспокойство,Worry,pack,DP,ok,name-en-publishable/1
+DP.TERM.возможное-действие,Возможное действие,Possible action,pack,DP,ok,name-en-publishable/1
+DP.TERM.возможность,Возможность,Opportunity,pack,DP,ok,name-en-publishable/1
+DP.TERM.выпускающий,Выпускающий,Release Owner,pack,DP,ok,name-en-publishable/1
+DP.TERM.карточка-состояния,Карточка состояния,State card,pack,DP,ok,name-en-publishable/1
+DP.TERM.контекст-приоритетов,Контекст приоритетов,Priorities Context,pack,DP,ok,name-en-publishable/1
+DP.TERM.метод-извлечения-нэп,Метод извлечения НЭП,DEP Extraction Method,pack,DP,ok,name-en-publishable/1
+DP.TERM.мимолетные-заметки,Мимолётные заметки,Fleeting notes,pack,DP,ok,name-en-publishable/1
+DP.TERM.неудовлетворенность,Неудовлетворённость,Dissatisfaction,pack,DP,ok,name-en-publishable/1
+DP.TERM.нэп,НЭП,DEP (Dissatisfaction–Emotion–Problem),pack,DP,ok,name-en-publishable/1
+DP.TERM.ошибка-предсказания,Ошибка предсказания,Prediction error,pack,DP,ok,name-en-publishable/1
+DP.TERM.потребность,Потребность,Need,pack,DP,ok,name-en-publishable/1
+DP.TERM.приоритеты-месяца,Приоритеты месяца,Monthly priorities,pack,DP,ok,name-en-publishable/1
+DP.TERM.проблема,Проблема,Problem,pack,DP,ok,name-en-publishable/1
+DP.TERM.рефлексия,Рефлексия,Reflection,pack,DP,ok,name-en-publishable/1
+DP.TERM.роль,Роль,Role,pack,DP,ok,name-en-publishable/1
+DP.TERM.сила-неудовлетворенности,Сила (неудовлетворённости),Intensity,pack,DP,ok,name-en-publishable/1
+DP.TERM.системные-уровни,Системные уровни,System levels,pack,DP,ok,name-en-publishable/1
+DP.TERM.сократический-режим,Сократический режим,Socratic mode,pack,DP,ok,name-en-publishable/1
+DP.TERM.состояние-пилота,Состояние пилота,Practitioner State,pack,DP,ok,name-en-publishable/1
+DP.TERM.таблица-нэп,Таблица НЭП,DEP table,pack,DP,ok,name-en-publishable/1
+DP.TERM.тос-месяца,ТОС-месяца,Monthly Constraint,pack,DP,ok,name-en-publishable/1
+DP.TERM.хаос-потолок-поворот-развитие,Хаос / Потолок / Поворот / Развитие,Chaos / Ceiling / Pivot / Growth,pack,DP,ok,name-en-publishable/1
+DP.TERM.целевая-система,Целевая система,System of Interest,pack,DP,ok,name-en-publishable/1
+DP.TERM.чувство,Чувство,Feeling,pack,DP,ok,name-en-publishable/1
+DP.TERM.экзоскелет,Экзоскелет,Exoskeleton,pack,DP,ok,name-en-publishable/1
+DP.TERM.эмоция,Эмоция,Emotion,pack,DP,ok,name-en-publishable/1
+DP.VM.001,Calibration Matrix — P1-P9 Value Milestones,P1-P9 Value Milestones Calibration Matrix,pack,DP,ok,name-en-publishable/1
+DP.WP.001,Отчёт экстракции,Extraction Report,pack,DP,ok,name-en-publishable/1
+DP.WP.002,Ubiquitous Language,Ubiquitous Language,pack,DP,ok,name-en-publishable/1
+DP.WP.003,DayPlan,DayPlan,pack,DP,ok,name-en-publishable/1
+DP.WP.004,WeekPlan,WeekPlan,pack,DP,ok,name-en-publishable/1
+DP.WP.005,WeekReport,WeekReport,pack,DP,ok,name-en-publishable/1
+DP.WP.006,Fleeting Notes,Fleeting Notes,pack,DP,ok,name-en-publishable/1
+DP.WP.007,Consistency Report,Consistency Report,pack,DP,ok,name-en-publishable/1
+DP.WP.008,Code Scan Report,Code Scan Report,pack,DP,ok,name-en-publishable/1
+DP.WP.009,Unsatisfied Questions Report,Unsatisfied Questions Report,pack,DP,ok,name-en-publishable/1
+DP.WP.010,CQRS Pack Projection,CQRS Pack Projection,pack,DP,ok,name-en-publishable/1
+DP.WP.011,Triage Backlog,Triage Backlog,pack,DP,ok,name-en-publishable/1
+DP.WP.012,Analytics Report,Analytics Report,pack,DP,ok,name-en-publishable/1
+DP.WP.013,Publication Schedule,Publication Schedule,pack,DP,ok,name-en-publishable/1
+DP.WP.014,Validation Report,Validation Report,pack,DP,ok,name-en-publishable/1
+DP.WP.015,WP-Registry,WP-Registry,pack,DP,ok,name-en-publishable/1
+DP.WP.016,Stage Dependency Map (Карта этапов с зависимостями),Stage Dependency Map,pack,DP,ok,name-en-publishable/1
+ECO.ARCH.001,Архитектура экосистемы развития интеллекта,Intelligence Development Ecosystem Architecture,pack,ECO,ok,name-en-publishable/1
+ECO.ARCH.002,Правило связывания цифровых двойников,Digital Twin Binding Rule,pack,ECO,ok,name-en-publishable/1
+ECO.ARCH.003,Правило привязки работ к описаниям систем,Work-to-System Description Rule,pack,ECO,ok,name-en-publishable/1
+ECO.CONCEPT.001,Концепция экосистемы развития интеллекта,Intelligence Development Ecosystem Concept,pack,ECO,ok,name-en-publishable/1
+ECO.CONCEPT.002,Манифест созидателей,Creators Manifesto,pack,ECO,ok,name-en-publishable/1
+ECO.D.001,SAFE ≠ Convertible Note ≠ Priced Equity Round,SAFE ≠ Convertible Note ≠ Priced Equity Round,pack,ECO,ok,name-en-publishable/1
+ECO.D.002,Lean Canvas ≠ Business Model Canvas,Lean Canvas ≠ Business Model Canvas,pack,ECO,ok,name-en-publishable/1
+ECO.D.003,Education ≠ Intelligence Development,Education ≠ Intelligence Development,pack,ECO,ok,name-en-publishable/1
+ECO.D.036,Имя продукта и подзаголовок,Product name and subtitle,pack,ECO,ok,name-en-publishable/1
+ECO.D.037,Автор метода ≠ автор описания метода,Method author versus author of the method description,pack,ECO,ok,name-en-publishable/1
+ECO.M.002,Canvas Selection Method,Canvas Selection Method,pack,ECO,ok,name-en-publishable/1
+ECO.M.003,Jobs-to-be-Done + Value Proposition Canvas Integration,Jobs-to-be-Done + Value Proposition Canvas Integration,pack,ECO,ok,name-en-publishable/1
+ECO.MAP.001,Pack Navigation Map,Pack Navigation Map,pack,ECO,ok,name-en-publishable/1
+ECO.MAP.002,S2R Domain View,S2R Domain View,pack,ECO,ok,name-en-publishable/1
+ECO.MAP.003,Пять документов экосистемы,Five Ecosystem Documents,pack,ECO,ok,name-en-publishable/1
+ECO.MAP.004,Указатель объектов внимания,Attention Objects Index,pack,ECO,ok,name-en-publishable/1
+ECO.PRIN.001,Свод принципов экосистемы развития интеллекта,Intelligence Development Ecosystem Principles,pack,ECO,ok,name-en-publishable/1
+ECO.SC.009,Ты не останешься один на пути развития,You will not be alone on the path of development,pack,ECO,ok,name-en-publishable/1
+ECO.SC.010,Обучим культуре работы с ИИ самостоятельно и в команде,"We will teach the culture of working with AI, alone and in a team",pack,ECO,ok,name-en-publishable/1
+ECO.SOTA.001,EdTech Seed Funding Environment (2024-2026),EdTech Seed Funding Environment (2024-2026),pack,ECO,ok,name-en-publishable/1
+ECO.SOTA.002,Freemium Models in EdTech (2025-2026),Freemium Models in EdTech (2025-2026),pack,ECO,ok,name-en-publishable/1
+LS.D.003,Агент-агентный стиль (база),Agent-to-agent style (base),pack,LS,ok,name-en-publishable/1
+LS.D.004,Академический стиль руководства (база),Academic guide style (base),pack,LS,ok,name-en-publishable/1
+LS.FORM.000,Базовый регистр (fallback),Base register (fallback),pack,LS,ok,name-en-publishable/1
+LS.FORM.001,Регистр пилота в IDE (разговорный),Pilot-in-IDE register (conversational),pack,LS,ok,name-en-publishable/1
+LS.FORM.002,Регистр разработчика (инженерный код),Developer register (engineering code),pack,LS,ok,name-en-publishable/1
+LS.FORM.003,Регистр peer-стенограммы (напарник),Peer transcript register,pack,LS,ok,name-en-publishable/1
+LS.FORM.004,Регистр handoff (исполнитель),Handoff register,pack,LS,ok,name-en-publishable/1
+LS.FORM.005,Регистр контракта задачи (исполнитель),Task-contract register,pack,LS,ok,name-en-publishable/1
+LS.FORM.006,Регистр коммита (исполнитель),Commit register,pack,LS,ok,name-en-publishable/1
+LS.FORM.007,Регистр PR (исполнитель),Pull request register,pack,LS,ok,name-en-publishable/1
+LS.FORM.008,Регистр поста (автор-публикатор),Post register,pack,LS,ok,name-en-publishable/1
+LS.FORM.009,Регистр универсального руководства (ученик),Universal guide register,pack,LS,ok,name-en-publishable/1
+LS.FORM.010,Регистр Telegram (новичок),Telegram register,pack,LS,ok,name-en-publishable/1
+LS.FORM.011,Регистр браузера (пилот),Browser register,pack,LS,ok,name-en-publishable/1
+LS.FORM.012,Регистр пошаговой инструкции (от имени автора),Step-by-step instruction register,pack,LS,ok,name-en-publishable/1
+LS.FORM.013,Ведение практикума,Practicum facilitation,pack,LS,ok,name-en-publishable/1
+LS.FORM.014,Рабочее сообщение команде,Team message,pack,LS,ok,name-en-publishable/1
+MIM.FM.001,Послушал = научился,Heard = Learned,pack,MIM,ok,name-en-publishable/1
+MIM.FM.002,Заучивание ошибок,Learning Errors by Rote,pack,MIM,ok,name-en-publishable/1
+MIM.FM.003,Застревание на повторе,Stuck in Repetition,pack,MIM,ok,name-en-publishable/1
+MIM.FM.004,Лекция = Обучение,Lecture = Learning,pack,MIM,ok,name-en-publishable/1
+MIM.FM.005,Один размер для всех,One Size Fits All,pack,MIM,ok,name-en-publishable/1
+MIM.FM.006,Проверка знаний вместо навыков,Knowledge Testing instead of Skills,pack,MIM,ok,name-en-publishable/1
+MIM.FM.007,Контент без практики,Content without Practice,pack,MIM,ok,name-en-publishable/1
+MIM.FM.008,Игнорирование предварительного опыта,Ignoring Prior Experience,pack,MIM,ok,name-en-publishable/1
+MIM.FM.009,Поверхностная геймификация,Shallow Gamification,pack,MIM,ok,name-en-publishable/1
+MIM.FMT.001,Семинар,Seminar,pack,MIM,ok,name-en-publishable/1
+MIM.FMT.002,Практикум,Workshop,pack,MIM,ok,name-en-publishable/1
+MIM.FMT.003,Резидентура,Residency,pack,MIM,ok,name-en-publishable/1
+MIM.FMT.004,Разбор,Case Review,pack,MIM,ok,name-en-publishable/1
+MIM.FMT.005,Марафон,Marathon,pack,MIM,ok,name-en-publishable/1
+MIM.FORM.001,Таксономия Блума (Bloom's Taxonomy),Bloom's Taxonomy,pack,MIM,ok,name-en-publishable/1
+MIM.FORM.002,Модель ADDIE,ADDIE Model,pack,MIM,ok,name-en-publishable/1
+MIM.FORM.003,Возрастные группы обучения,Age Groups in Learning,pack,MIM,ok,name-en-publishable/1
+MIM.FORM.004,Three-Level Method Hierarchy,Three-Level Method Hierarchy,pack,MIM,ok,name-en-publishable/1
+MIM.FORM.006,Модель профиля мышления (МПМ),Thinking Profile Model (TPM),pack,MIM,ok,name-en-publishable/1
+MIM.FORM.007,Конструктор программ (КП),Program Constructor (PC),pack,MIM,ok,name-en-publishable/1
+MIM.M.001,Deliberate Practice,Deliberate Practice,pack,MIM,ok,name-en-publishable/1
+MIM.M.002,Наставничество через разбор,Mentoring through Case Review,pack,MIM,ok,name-en-publishable/1
+MIM.M.003,Инженерный цикл развития,Engineering Development Cycle,pack,MIM,ok,name-en-publishable/1
+MIM.M.004,Квалификационная рамка: три шкалы,Qualification Framework: Three Scales,pack,MIM,ok,name-en-publishable/1
+MIM.M.005,Интеллектуальные партнёры,Intellectual Partners,pack,MIM,ok,name-en-publishable/1
+MIM.M.006,Scaffolding,Scaffolding,pack,MIM,ok,name-en-publishable/1
+MIM.M.007,Problem-Based Learning (PBL),Problem-Based Learning (PBL),pack,MIM,ok,name-en-publishable/1
+MIM.M.008,Case Method,Case Method,pack,MIM,ok,name-en-publishable/1
+MIM.M.009,Experiential Learning Cycle,Experiential Learning Cycle,pack,MIM,ok,name-en-publishable/1
+MIM.M.010,Backwards Design (Understanding by Design),Backwards Design (Understanding by Design),pack,MIM,ok,name-en-publishable/1
+MIM.M.011,Retrieval Practice,Retrieval Practice,pack,MIM,ok,name-en-publishable/1
+MIM.M.012,Spaced Repetition,Spaced Repetition,pack,MIM,ok,name-en-publishable/1
+MIM.M.013,Spiral Curriculum (Спиральный учебный план),Spiral Curriculum,pack,MIM,ok,name-en-publishable/1
+MIM.M.015,Evaporating Cloud (EC),Evaporating Cloud,pack,MIM,ok,name-en-publishable/1
+MIM.M.030,Классификатор типа системы,System Type Classifier,pack,MIM,ok,name-en-publishable/1
+MIM.M.031,Маршрутная таблица руководств программы РР,PR Program Guide Routing Table,pack,MIM,ok,name-en-publishable/1
+MIM.MAP.001,Шаблон ячейки Компетенция × Глубина,Competency-Depth Cell Template,pack,MIM,ok,name-en-publishable/1
+MIM.MAP.002,Матрица применения различений в форматах МИМ,Distinction Application Matrix in MIM Formats,pack,MIM,ok,name-en-publishable/1
+MIM.MAP.003,S2R Domain View,S2R Domain View,pack,MIM,ok,name-en-publishable/1
+MIM.PRG.001,Программа личного развития,Personal Development Program,pack,MIM,ok,name-en-publishable/1
+MIM.PRG.002,Программа рабочего развития,Professional Development Program,pack,MIM,ok,name-en-publishable/1
+MIM.PRG.003,Программа исследовательского развития,Research Development Program,pack,MIM,ok,name-en-publishable/1
+MIM.R.001,Наставник,Mentor,pack,MIM,ok,name-en-publishable/1
+MIM.R.002,Докладчик,Speaker,pack,MIM,ok,name-en-publishable/1
+MIM.R.003,Резидент,Resident,pack,MIM,ok,name-en-publishable/1
+MIM.R.004,Мастер,Master,pack,MIM,ok,name-en-publishable/1
+MIM.R.005,Интеллектуальный партнёр,Intellectual Partner,pack,MIM,ok,name-en-publishable/1
+MIM.R.006,Ментор,Mentor Coach,pack,MIM,ok,name-en-publishable/1
+MIM.R.007,Навигатор,Navigator,pack,MIM,ok,name-en-publishable/1
+MIM.R.008,Проектировщик программ,Program Designer,pack,MIM,ok,name-en-publishable/1
+MIM.R.009,Диагност узких мест,Bottleneck Diagnostician,pack,MIM,ok,name-en-publishable/1
+MIM.R.010,Конструктор ячеек,Cell Constructor,pack,MIM,ok,name-en-publishable/1
+MIM.SOP.001,Сборка занятия (Tailor Assembly),Tailor Assembly,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.действие-d-d,"Действие (D, D')",Prerequisite,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.допущение,Допущение,Assumption,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.инъекция,Инъекция,Injection,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.контроль-качества-раздел-карточки-метода,Контроль качества (раздел карточки метода),Quality gate,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.конфликт,Конфликт,Conflict,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.конфликтное-облако,Конфликтное облако,Evaporating Cloud,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.ложное-допущение,Ложное допущение,Invalid assumption,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.мыслительные-процессы-тос,Мыслительные процессы ТОС,Thinking Processes,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.необходимость-b-c,"Необходимость (B, C)",Requirement,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.общая-цель-a,Общая цель (A),Objective,pack,MIM,ok,name-en-publishable/1
+MIM.TERM.теория-ограничений,Теория ограничений,Theory of Constraints (TOC),pack,MIM,ok,name-en-publishable/1
+MIM.WP.001,Слайдомент,Slidument,pack,MIM,ok,name-en-publishable/1
+MIM.WP.002,Шедевр,Masterpiece,pack,MIM,ok,name-en-publishable/1
+MIM.WP.003,Замер квалификации,Qualification Assessment,pack,MIM,ok,name-en-publishable/1
+MIM.WP.004,Learning Requirements (ТЗ на обучение),Learning Requirements,pack,MIM,ok,name-en-publishable/1
+MIM.WP.005,Assessment Rubric (Оценочная рубрика),Assessment Rubric,pack,MIM,ok,name-en-publishable/1
+MIM.WP.006,Lesson Plan (План занятия),Lesson Plan,pack,MIM,ok,name-en-publishable/1
+MIM.WP.007,Learning Progression Map (Карта прогресса),Learning Progression Map,pack,MIM,ok,name-en-publishable/1
+MIM.WP.008,Diagnostic Assessment (Диагностический тест принципов),Principles Proficiency Diagnostic Assessment,pack,MIM,ok,name-en-publishable/1
+PD.CAT.003,Карточки практик саморазвития,Self-Development Practice Cards,pack,PD,ok,name-en-publishable/1
+PD.CAT.006,PD.CAT.006 — Осваиваемые прикладные мастерства,Applied Mastery Focus,pack,PD,ok,name-en-publishable/1
+PD.FAIL.001,Time Accounting Confused with Pomodoro,Time Accounting Confused with Pomodoro,pack,PD,ok,name-en-publishable/1
+PD.FAIL.002,Time Accounting Confused with Discipline,Time Accounting Confused with Discipline,pack,PD,ok,name-en-publishable/1
+PD.FAIL.003,Time Accounting Confused with Control,Time Accounting Confused with Control,pack,PD,ok,name-en-publishable/1
+PD.FAIL.004,Time Accounting Confused with Productivity Hack,Time Accounting Confused with Productivity Hack,pack,PD,ok,name-en-publishable/1
+PD.FAIL.005,Tool Confused with Method,Tool Confused with Method,pack,PD,ok,name-en-publishable/1
+PD.FAIL.006,Work Product Confused with Description,Work Product Confused with Description,pack,PD,ok,name-en-publishable/1
+PD.FAIL.007,Description Confused with Knowledge,Description Confused with Knowledge,pack,PD,ok,name-en-publishable/1
+PD.FAIL.008,Learner-Client Role Confusion,Learner-Client Role Confusion,pack,PD,ok,name-en-publishable/1
+PD.FAIL.009,Inability to Sustain Long-Term Learning,Inability to Sustain Long-Term Learning,pack,PD,ok,name-en-publishable/1
+PD.FAIL.010,High Time Accounting Without Echeloned Leisure,High Time Accounting Without Echeloned Leisure,pack,PD,ok,name-en-publishable/1
+PD.FAIL.011,Master Stagnation Without Transition to Educator,Master Stagnation Without Transition to Educator,pack,PD,ok,name-en-publishable/1
+PD.FAIL.012,Environment-Driven Reading,Environment-Driven Reading,pack,PD,ok,name-en-publishable/1
+PD.FAIL.013,Writing from Blank Page,Writing from Blank Page,pack,PD,ok,name-en-publishable/1
+PD.FAIL.014,Perfectionism Paralysis,Perfectionism Paralysis,pack,PD,ok,name-en-publishable/1
+PD.FAIL.015,Unsorted Notes Accumulation,Unsorted Notes Accumulation,pack,PD,ok,name-en-publishable/1
+PD.FAIL.016,Pleasant Conversation Mistaken for Practice,Pleasant Conversation Mistaken for Practice,pack,PD,ok,name-en-publishable/1
+PD.FAIL.017,Blaming Everything on Planning,Blaming Everything on Planning,pack,PD,ok,name-en-publishable/1
+PD.FAIL.018,Too Much Urgent Displacing Important,Too Much Urgent Displacing Important,pack,PD,ok,name-en-publishable/1
+PD.FAIL.019,Procrastination as Refusal of Unclear Task,Procrastination as Refusal of Unclear Task,pack,PD,ok,name-en-publishable/1
+PD.FAIL.020,Passive Leisure Default,Passive Leisure Default,pack,PD,ok,name-en-publishable/1
+PD.FAIL.021,Ignoring Sleep and Daily Routine,Ignoring Sleep and Daily Routine,pack,PD,ok,name-en-publishable/1
+PD.FAIL.022,Fatal Strategic Error,Fatal Strategic Error,pack,PD,ok,name-en-publishable/1
+PD.FAIL.023,High Agency Without Mastery,High Agency Without Mastery,pack,PD,ok,name-en-publishable/1
+PD.FAIL.024,Mental Aging / Knowledge Decay Without Learning,Mental Aging / Knowledge Decay Without Learning,pack,PD,ok,name-en-publishable/1
+PD.FAIL.025,Indoctrination Default / Unexamined Beliefs,Indoctrination Default / Unexamined Beliefs,pack,PD,ok,name-en-publishable/1
+PD.FAIL.026,Role-Person Conflation in Conflict,Role-Person Conflation in Conflict,pack,PD,ok,name-en-publishable/1
+PD.FAIL.027,Non-Integral Success / Success in One Sphere at Cost of Others,Non-Integral Success / Success in One Sphere at Cost of Others,pack,PD,ok,name-en-publishable/1
+PD.FAIL.028,Social Environment Dependency Cycle,Social Environment Dependency Cycle,pack,PD,ok,name-en-publishable/1
+PD.FAIL.029,Discomposure Cycle (Цикл разобранности),Discomposure Cycle,pack,PD,ok,name-en-publishable/1
+PD.FAIL.030,Excessive Composure / Hyper-Focus,Excessive Composure / Hyper-Focus,pack,PD,ok,name-en-publishable/1
+PD.FAIL.031,Uncontrolled Self-Reflection (Rumination),Uncontrolled Self-Reflection (Rumination),pack,PD,ok,name-en-publishable/1
+PD.FAIL.032,Careerist Trap (Ловушка карьериста),Careerist Trap,pack,PD,ok,name-en-publishable/1
+PD.FAIL.033,No External Work Products (Productivity Illusion),No External Work Products (Productivity Illusion),pack,PD,ok,name-en-publishable/1
+PD.FAIL.034,Acting Without Role Awareness (Unconscious Method),Acting Without Role Awareness (Unconscious Method),pack,PD,ok,name-en-publishable/1
+PD.FAIL.035,Force-Through Instead of Regulation,Force-Through Instead of Regulation,pack,PD,ok,name-en-publishable/1
+PD.FAIL.036,Overtraining Without Recovery,Overtraining Without Recovery,pack,PD,ok,name-en-publishable/1
+PD.FAIL.044,Development-as-Sacrifice Framing,Development-as-Sacrifice Framing,pack,PD,ok,name-en-publishable/1
+PD.FAIL.045,Affordance Delegation to AI,Affordance Delegation to AI,pack,PD,ok,name-en-publishable/1
+PD.FAIL.046,Role Legitimacy Triad Mismatch,Role Legitimacy Triad Mismatch,pack,PD,ok,name-en-publishable/1
+PD.FAIL.047,Pomodoro Without Conceptual Guidance,Pomodoro Without Conceptual Guidance,pack,PD,ok,name-en-publishable/1
+PD.FAIL.048,Knowledge Base Without Priorities,Knowledge Base Without Priorities,pack,PD,ok,name-en-publishable/1
+PD.FAIL.050,Self-Criticism as Resource Leak,Self-Criticism as Resource Leak,pack,PD,ok,name-en-publishable/1
+PD.FAIL.052,Impostor Syndrome as Transition Block,Impostor Syndrome as Transition Block,pack,PD,ok,name-en-publishable/1
+PD.FAIL.053,Unrecognized Intelligence Deficit,Unrecognized Intelligence Deficit,pack,PD,ok,name-en-publishable/1
+PD.FAIL.054,Quality Inversion in Impostor Syndrome,Quality Inversion in Impostor Syndrome,pack,PD,ok,name-en-publishable/1
+PD.FAIL.055,Накопление знания без компиляции,Knowledge Without Compilation,pack,PD,ok,name-en-publishable/1
+PD.FAIL.057,Quiet Fear Autopilot Life,Quiet Fear Autopilot Life,pack,PD,ok,name-en-publishable/1
+PD.FAIL.058,No-Time Thinking Bug,No-Time Thinking Bug,pack,PD,ok,name-en-publishable/1
+PD.FAIL.060,Shame as Development Blocker,Shame as Development Blocker,pack,PD,ok,name-en-publishable/1
+PD.FAIL.061,Insight Without Rhythm,Insight Without Rhythm,pack,PD,ok,name-en-publishable/1
+PD.FAIL.062,Entropy Capitulation,Entropy Capitulation,pack,PD,ok,name-en-publishable/1
+PD.FAIL.063,Disappearing Notes Spiral,Disappearing Notes Spiral,pack,PD,ok,name-en-publishable/1
+PD.FAIL.064,Five Breakpoints of Adult Learning,Five Breakpoints of Adult Learning,pack,PD,ok,name-en-publishable/1
+PD.FAIL.065,Easy Life Trap,Easy Life Trap,pack,PD,ok,name-en-publishable/1
+PD.FAIL.066,Evening Trap,Evening Trap,pack,PD,ok,name-en-publishable/1
+PD.FAIL.071,Коллекционирование методов без изменения культуры (эффект Земмельвейса),Method Collecting Without Culture (Semmelweis Effect),pack,PD,ok,name-en-publishable/1
+PD.FAIL.072,AI Thinking Atrophy,Cognitive Atrophy With Daily AI Use,pack,PD,ok,name-en-publishable/1
+PD.FORM.019,Интеллект-стек — 16 трансдисциплин,Intelligence Stack,pack,PD,ok,name-en-publishable/1
+PD.FORM.078,Strategic Position States & Playbooks,Strategic Position States & Playbooks,pack,PD,ok,name-en-publishable/1
+PD.FORM.080,Матрица нормативных состояний по ступеням,Normative State Matrix By Level,pack,PD,ok,name-en-publishable/1
+PD.FORM.082,3 контекста стиля жизни,Three Lifestyle Development Contexts,pack,PD,ok,name-en-publishable/1
+PD.FORM.087,Ролевая траектория созидателя,Creator Role Trajectory Model,pack,PD,ok,name-en-publishable/1
+PD.FORM.089,Role Characterisation Space (RCS) Ученика,Learner RCS,pack,PD,ok,name-en-publishable/1
+PD.FORM.090,Уровни деятельностного охвата созидателя,Creator Activity Scope Levels,pack,PD,ok,name-en-publishable/1
+PD.FORM.091,Карта роста созидателя,Creator Growth Map,pack,PD,ok,name-en-publishable/1
+PD.FORM.092,ЛР как массовая программа,LR as Mass Program,pack,PD,ok,name-en-publishable/1
+PD.FORM.097,Мировоззрение как исполняемый код,Worldview as Executable Code,pack,PD,ok,name-en-publishable/1
+PD.FORM.098,Стиль как материал личного развития,Style as Personal Development Material,pack,PD,ok,name-en-publishable/1
+PD.FORM.099,Внутренние маркеры развития интеллекта,Internal Markers of Intellectual Development,pack,PD,ok,name-en-publishable/1
+PD.FORM.105,Квалификационная шкала ШСМ,ShSM Qualification Scale: Eight Levels of Creator Mastery,pack,PD,ok,name-en-publishable/1
+PD.FORM.106,Степени квалификации программы Рабочего развития,Worker Development Program Qualification Levels,pack,PD,ok,name-en-publishable/1
+PD.FORM.107,Нормативная матрица по степеням квалификации программы РР,Worker Development Qualification-Level × Direction Normative Matrix,pack,PD,ok,name-en-publishable/1
+PD.FORM.108,RCS Интеллектуала,Intellectual RCS: Diagnostic Slices of Thinking Mastery,pack,PD,ok,name-en-publishable/1
+PD.FORM.109,Каталог характеристик выпускника-Мастера,Catalog of Master-Graduate Characteristics,pack,PD,ok,name-en-publishable/1
+PD.FORM.123,Практика,Practice,pack,PD,ok,name-en-publishable/1
+PD.FORM.138,Физический слой ст. 0 — saneness,Physical Layer Stage 0 (Saneness) — Pre-condition of Personal Development Program,pack,PD,ok,name-en-publishable/1
+PD.M.068,Ритуал входа в роль перед началом рабочего слота,Role-entry ritual before starting a focused work slot,pack,PD,ok,name-en-publishable/1
+PD.MAP.001,Pack Navigation Map,Pack Navigation Map,pack,PD,ok,name-en-publishable/1
+PD.METHOD.001,Time Accounting,Time Accounting,pack,PD,ok,name-en-publishable/1
+PD.METHOD.003,Systematic Slow Reading,Systematic Slow Reading,pack,PD,ok,name-en-publishable/1
+PD.METHOD.004,Thinking in Writing,Thinking in Writing,pack,PD,ok,name-en-publishable/1
+PD.METHOD.005,Thinking by Speaking,Thinking by Speaking,pack,PD,ok,name-en-publishable/1
+PD.METHOD.006,Leisure Organization,Leisure Organization,pack,PD,ok,name-en-publishable/1
+PD.METHOD.007,Environment Formation,Environment Formation,pack,PD,ok,name-en-publishable/1
+PD.METHOD.008,Strategizing,Strategizing,pack,PD,ok,name-en-publishable/1
+PD.METHOD.009,Planning,Planning,pack,PD,ok,name-en-publishable/1
+PD.METHOD.010,Daily Reflective Role-Product Review,Daily Reflective Role-Product Review,pack,PD,ok,name-en-publishable/1
+PD.METHOD.012,Day Rhythm (OWC Fractal),Day Rhythm (OWC Fractal),pack,PD,ok,name-en-publishable/1
+PD.METHOD.015,Первый слот саморазвития,First Development Slot,pack,PD,ok,name-en-publishable/1
+PD.METHOD.018,Lifework Pack Composition,Lifework Pack Composition,pack,PD,ok,name-en-publishable/1
+PD.METHOD.019,Творческий конвейер,Creative Pipeline,pack,PD,ok,name-en-publishable/1
+PD.METHOD.020,Гигиенический минимум развития,Hygiene Minimum of Development,pack,PD,ok,name-en-publishable/1
+PD.METHOD.021,Культура ученика как допуск к SoTA,Learner Culture as SoTA Gateway,pack,PD,ok,name-en-publishable/1
+PD.METHOD.022,Работа с состоянием,State Work,pack,PD,ok,name-en-publishable/1
+PD.METHOD.023,Управление тремя потоками созидателя,Managing Three Creator Streams,pack,PD,ok,name-en-publishable/1
+PD.METHOD.024,Мастерство взаимодействия с ИИ,AI Interaction Mastery,pack,PD,ok,name-en-publishable/1
+PD.METHOD.025,[PD.METHOD.025] Каскад планирования Ученика,Learner Planning Cascade,pack,PD,ok,name-en-publishable/1
+PD.METHOD.028,[PD.METHOD.028] Рефлексия с read-back агентом,Reflection with Read-Back Agent,pack,PD,ok,name-en-publishable/1
+PD.METHOD.030,Шкала качества с якорями на каждом делении (Anchored Quality Scale),Anchored Quality Scale,pack,PD,ok,name-en-publishable/1
+PD.METHOD.031,Node Tree + bh/cp views: структура модели развития созидателя,Node Tree and bh/cp Views,pack,PD,ok,name-en-publishable/1
+PD.METHOD.032,Шаблон подраздела руководства v4,Guide Subsection Template v4,pack,PD,ok,name-en-publishable/1
+PD.METHOD.037,Понятийная работа,Conceptual Work,pack,PD,ok,name-en-publishable/1
+PD.METHOD.038,Моделирование (мыслительный приём),Modelling as Thinking Technique,pack,PD,ok,name-en-publishable/1
+PD.METHOD.039,Эпистемический ритм,Epistemic Rhythm,pack,PD,ok,name-en-publishable/1
+PD.METHOD.040,Перенос теории в практику,Transfer of Learning,pack,PD,ok,name-en-publishable/1
+PD.METHOD.041,Работа Интеллектуала с наставником,Intellectual's Mentor Partnership,pack,PD,ok,name-en-publishable/1
+PD.METHOD.046,[PD.METHOD.046] Установка baseline сна,Sleep Baseline (Physical Layer Stage 0),pack,PD,ok,name-en-publishable/1
+PD.METHOD.047,[PD.METHOD.047] Ритм вечерних прогулок,Walk Rhythm Evening (Physical Layer Stage 0),pack,PD,ok,name-en-publishable/1
+PD.METHOD.048,[PD.METHOD.048] Ежедневная самооценка энергии,Energy Self-Assessment Daily (Physical Layer Stage 0),pack,PD,ok,name-en-publishable/1
+PD.METHOD.049,Метод расчёта мультипликатора IWE,IWE Multiplier Calculation Method,pack,PD,ok,name-en-publishable/1
+PD.METHOD.054,PD.METHOD.054 — Детерминированная маршрутизация заданий,Deterministic Assignment Routing by Stage (IR=0 Invariant),pack,PD,ok,name-en-publishable/1
+PD.METHOD.056,Двухслойная формула коммуникации,Two-Layer Communication Formula,pack,PD,ok,name-en-publishable/1
+PD.METHOD.057,Тест границы «личное ≠ продуктовое»,Personal-vs-Product Brand Boundary Test,pack,PD,ok,name-en-publishable/1
+PD.METHOD.063,Сквозной пример для связи различений в материале,A throughline example connects distinctions in a draft,pack,PD,ok,name-en-publishable/1
+PD.METHOD.064,Проверяемая связь метода с конкретным поддерживающим механизмом,Evidence-backed mapping from a method to its support mechanism,pack,PD,ok,name-en-publishable/1
+PD.METHOD.065,"Разрешение на любой результат до практики, усиление и защита","Permission for any result before practice, reinforcement and defense",pack,PD,ok,name-en-publishable/1
+PD.METHOD.069,Изменение стиля,Style Change (replacing one method by a trigger),pack,PD,ok,name-en-publishable/1
+PD.ROLE.002,Интеллектуал,Intellectual,pack,PD,ok,name-en-publishable/1
+PD.ROLE.003,Профессионал,Professional,pack,PD,ok,name-en-publishable/1
+PD.ROLE.006,Тело как первая система,Body as First System (Carrier of Personal Development Program),pack,PD,ok,name-en-publishable/1
+PD.ROLE.TRAJ.001,Ролевая траектория созидателя,Creator Role Trajectory Model,pack,PD,ok,name-en-publishable/1
+PD.SOTA.002,Strategy Tools,Strategy Tools,pack,PD,ok,name-en-publishable/1
+PD.SOTA.003,Cognitive Patterns of Multitasking and Parallel Orchestration,Cognitive Patterns of Multitasking and Parallel Orchestration,pack,PD,ok,name-en-publishable/1
+PD.SOTA.006,[PD.SOTA.006] Адаптивная персонализация в обучении,Adaptive Personalization in Learning,pack,PD,ok,name-en-publishable/1
+PD.SPEC.001,Контракт контекста Портного (Tailor Context Contract),Tailor Context Contract,pack,PD,ok,name-en-publishable/1
+PD.WP.001,Time Budget,Time Budget,pack,PD,ok,name-en-publishable/1
+PD.WP.003,Educational Notes,Educational Notes,pack,PD,ok,name-en-publishable/1
+PD.WP.004,Draft (Заготовка),Draft,pack,PD,ok,name-en-publishable/1
+PD.WP.005,Dissatisfaction List,Dissatisfaction List,pack,PD,ok,name-en-publishable/1
+PD.WP.006,Strategy (Document),Strategy (Document),pack,PD,ok,name-en-publishable/1
+PD.WP.007,Priority Projects List,Priority Projects List,pack,PD,ok,name-en-publishable/1
+PD.WP.008,Self-Development Mastery Progress,Self-Development Mastery Progress,pack,PD,ok,name-en-publishable/1
+PD.WP.009,Information Resources List,Information Resources List,pack,PD,ok,name-en-publishable/1
+PD.WP.010,Fleeting Notes,Fleeting Notes,pack,PD,ok,name-en-publishable/1
+PD.WP.011,Draft List,Draft List,pack,PD,ok,name-en-publishable/1
+PD.WP.012,Communication Errors List,Communication Errors List,pack,PD,ok,name-en-publishable/1
+PD.WP.013,My Leisure Practices,My Leisure Practices,pack,PD,ok,name-en-publishable/1
+PD.WP.014,Daily Routine,Daily Routine,pack,PD,ok,name-en-publishable/1
+PD.WP.015,Task List,Task List,pack,PD,ok,name-en-publishable/1
+PD.WP.016,Selection Criteria,Selection Criteria,pack,PD,ok,name-en-publishable/1
+PD.WP.017,Learner Diagnostic Map,Learner Diagnostic Map,pack,PD,ok,name-en-publishable/1
+PD.WP.018,Meaning Canvas,Meaning Canvas,pack,PD,ok,name-en-publishable/1
+PD.WP.019.stage-2,Практикующий,Practitioner,pack,PD,ok,name-en-publishable/1
+PD.WP.019.stage-3,Систематический,Systematic,pack,PD,ok,name-en-publishable/1
+PD.WP.019.stage-4,Дисциплинированный,Disciplined,pack,PD,ok,name-en-publishable/1
+U.BoundedContext,BoundedContext,BoundedContext,fpf,,ok,name-en-publishable/1
+U.Capability,Capability,Capability,fpf,,ok,name-en-publishable/1
+U.Characteristic,Characteristic,Characteristic,fpf,,ok,name-en-publishable/1
+U.Entity,Entity,Entity,fpf,,ok,name-en-publishable/1
+U.Episteme,Episteme,Episteme,fpf,,ok,name-en-publishable/1
+U.Holon,Holon,Holon,fpf,,ok,name-en-publishable/1
+U.Method,Method,Method,fpf,,ok,name-en-publishable/1
+U.Role,Role,Role,fpf,,ok,name-en-publishable/1
+U.RoleAssignment,RoleAssignment,RoleAssignment,fpf,,ok,name-en-publishable/1
+U.ServiceClause,ServiceClause,ServiceClause,fpf,,ok,name-en-publishable/1
+U.System,System,System,fpf,,ok,name-en-publishable/1
+U.Work,Work,Work,fpf,,ok,name-en-publishable/1
+ZP.1,Аксиоматичность,Axiomaticity,zp,,ok,name-en-publishable/1
+ZP.2,Структурность и симметрии,Structurality and Symmetries,zp,,ok,name-en-publishable/1
+ZP.3,Многомасштабность,Multi-Scale,zp,,ok,name-en-publishable/1
+ZP.4,Оптимизация,Optimization,zp,,ok,name-en-publishable/1
+ZP.5,Вероятность и информация,Probability and Information,zp,,ok,name-en-publishable/1
+ZP.6,Вычислительные ограничения,Computational Constraints,zp,,ok,name-en-publishable/1

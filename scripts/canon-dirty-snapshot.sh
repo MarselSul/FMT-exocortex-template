@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # canon-dirty-snapshot.sh <repo-path> <snapshot-dir> -- double snapshot of every
-# uncommitted path of a checkout before the Ф3 ref replacement (WP-530 Ф38,
+# uncommitted path of a checkout before the Phase 3 ref replacement (WP-530 Phase 38,
 # Kimi amendment 1: `cp -a` copies + textual diffs + untracked hash list, then a
 # self-check that every listed path is in the snapshot with the same hash).
 # Read-only towards the repo. Exit 0 = snapshot complete and verified; 1 = not.
@@ -20,7 +20,7 @@ git diff --cached --name-only -z > "$SNAP/staged-paths.z"
 find . -type d -empty -not -path './.git/*' | sort > "$SNAP/empty-dirs.txt"
 # GNU-first (Linux/coreutils), BSD fallback (macOS) -- same order and same
 # rationale as iwe_file_mtime_date() in scripts/lib/common.sh: this pilot's
-# own hosts span both (Mac + tsekh-1 Linux), and the reverse check order has
+# own hosts span both (Mac + a remote Linux server), and the reverse check order has
 # previously broken the Linux branch of stat -f/-c detection.
 portable_stat_line() {  # <path> -- "type perm size mtime", one format picked once per host
   if stat --version >/dev/null 2>&1; then

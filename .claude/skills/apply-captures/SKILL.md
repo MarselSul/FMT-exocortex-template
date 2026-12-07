@@ -2,7 +2,7 @@
 name: apply-captures
 description: Разбор extraction-reports со status pending-review — решение R15 (accept/reject/defer) ЖИВЫМ ПИЛОТОМ, запись в Pack, обновление статуса, коммит. Вызывать при Close при наличии N>0 pending-review отчётов.
 argument-hint: "[путь к конкретному отчёту | пусто = все pending-review]"
-version: 1.3.0
+version: 1.3.1
 layer: L1
 status: active
 browser_safe: false
@@ -17,6 +17,8 @@ gates_rationale: "операционный скилл разбора очере�
 routing:
   executor: sonnet
   deterministic: false
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # /apply-captures — разбор кандидатов экстрактора
@@ -101,13 +103,16 @@ defer_until: "после WP-245 Ф22"     # ОБЯЗАТЕЛЬНО — дата 
 
 **Инвариант decision_source (peer-session 2026-07-07-03):** `decision_source: pilot` — обязательное поле при ЛЮБОМ решении (accept/reject/defer). Отсутствует или указано иное значение → решение invalid, Шаг 5 (запись в Pack) обязан отказать и вернуть кандидата на Шаг 2.
 
-**Инвариант defer (peer-session 2026-05-31-22):** `defer_until` — обязательное поле при `decision: defer`. Без него решение invalid. Reason: `deferred` без `defer_until` = masked cancel (см. `memory/lessons_defer_with_explicit_triggers.md`). Формат: дата `YYYY-MM-DD` ИЛИ привязка к событию («после WP-NNN Ф{N}», «при следующем Week Close»).
+**Инвариант defer (peer-session 2026-05-31-22):** `defer_until` — обязательное поле при `decision: defer`. Без него решение invalid. Reason: `deferred` без `defer_until` = masked cancel. Формат: дата `YYYY-MM-DD` ИЛИ привязка к событию («после WP-NNN Ф{N}», «при следующем Week Close»).
 
 ### Шаг 1. Найти незавершённые отчёты
 
 ```bash
-GOV_DIR="$HOME/IWE/${IWE_GOVERNANCE_REPO:-DS-strategy}"
-bash "$GOV_DIR/scripts/ke-queue-stats.sh" --reports-dir "$GOV_DIR/inbox/extraction-reports" --list
+GOV_DIR="${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}"
+# ke-*.sh ship in the template's scripts/, not in <governance>/scripts/ (issue #1513).
+# IWE_TEMPLATE (not the installer-local IWE_TEMPLATE_PATH) is what .iwe-paths exports.
+KE_SCRIPTS="${IWE_SCRIPTS:-${IWE_TEMPLATE:-${IWE_ROOT:-$HOME/IWE}/FMT-exocortex-template}/scripts}"
+bash "$KE_SCRIPTS/ke-queue-stats.sh" --reports-dir "$GOV_DIR/inbox/extraction-reports" --list
 ```
 
 Если `$ARGUMENTS` задан путь — работать только с ним.
@@ -125,10 +130,24 @@ bash "$GOV_DIR/scripts/ke-queue-stats.sh" --reports-dir "$GOV_DIR/inbox/extracti
 
 ### Шаг 2. Для каждого отчёта: показать кандидатов
 
-Прочитать отчёт. Для каждого кандидата (frontmatter + тело) показать пилоту напрямую в текущем чате:
-- `id`, `type`, предложенный `target_path`
-- Первые 15-20 строк текста (без служебного frontmatter)
-- Флаг `edits_needed` из отчёта (если проставлен R2)
+Прочитать отчёт (при разборе пакета — все ожидающие отчёты сразу: дубли между отчётами видны только при сквозном чтении). Каждого кандидата (frontmatter + тело) показать пилоту напрямую в текущем чате **карточкой-пятёркой** (стандарт утверждён пилотом 29.10.2026, РП-170; пилот читает чат не как программист):
+
+```
+**<метка>. <название простыми словами, до 10 слов>**
+- **Что случилось:** живой случай, 1-2 фразы, с цифрами из источника.
+- **Чему учит:** правило простыми словами, 1-2 фразы.
+- **Куда запишем:** новая карточка в раздел (типовые сбои / методы / различения / правила агентов / приёмка и проверка) | дописать в существующую «<название>» | не записывать. Оговорка (неверный источник, проверка не завершена, убрать придуманные цифры) — в эту же строку.
+- **Рекомендую:** принять | влить | отложить | отклонить + одна причина.
+- **От вас:** ничего | конкретный вопрос.
+```
+
+Правила показа:
+- Метка короткая (буква группы + номер). Служебные поля (`id`, `type`, `target_path`, `edits_needed`, хэши коммитов) в чат не выводить — они идут в блок R15 и в журнал отчёта.
+- Сначала обзор одной строкой на кандидата, сгруппированный по рекомендации (принять / влить / отложить / отклонить), затем карточки по группам.
+- Кандидаты одного случая из разных отчётов показываются одной карточкой с перечислением слитых меток.
+- Спорные пункты — отдельным блоком: на пальцах (образ из жизни), позиция агента, выбор пилота. Не выносить спор в виде кодов и номеров карточек.
+- Коды Pack и английские слова — только после русского описания, в скобках; без хэшей, имён файлов и обратных кавычек.
+- Запись в Pack начинается только после подтверждения пилотом показанного пакета карточек.
 
 Запросить решение R15 у пилота — реальным вопросом в текущей интерактивной сессии (`AskUserQuestion` при работе через Claude Code, обычное сообщение в чате при другом интерфейсе). Один вопрос = один кандидат, ЛИБО (при большом количестве однотипных пред-одобренных R2 кандидатов) одна сводка на весь отчёт с явным перечислением каждого — пилот подтверждает/отклоняет по номерам. В любом случае ответ должен исходить от пилота, не быть выведен агентом из контекста разговора с другим агентом.
 
@@ -162,6 +181,22 @@ ID из отчёта предварительный, резервировани�
 ссылки и связь `candidate_id → target_path`. Коллизия номера сама по себе не
 основание для `reject`. Содержательный дубль проверить по Шагу 4г и решению пилота.
 
+**Ответвление авторского Pack (issue #1514).** Если у Pack пользователя есть remote
+`upstream` (собственная копия авторского Pack), номера двух баз ведутся независимо
+и при слиянии столкнутся. Проверить номер и в авторской ветке:
+
+```bash
+KE_SCRIPTS="${IWE_SCRIPTS:-${IWE_TEMPLATE:-${IWE_ROOT:-$HOME/IWE}/FMT-exocortex-template}/scripts}"
+"$(bash "$KE_SCRIPTS/lib/find-python3.sh" --stdlib-only)" "$KE_SCRIPTS/pack-duplicate-check.py" --pack "<корень Pack>" --id "<ID>" [--fetch]
+```
+
+`ID_LOCAL` — номер занят в Pack пользователя; `ID_UPSTREAM` — занят в авторской
+ветке (сообщить пилоту о будущей коллизии и выбрать свободный в обеих базах);
+`UPSTREAM no-ref` без `--fetch` — авторской ветки нет локально, повторить один раз
+с `--fetch`; `no-ref` или `fetch-failed` после `--fetch` — сверка не выполнена,
+сказать пилоту и не повторять; `UPSTREAM no-remote` — Pack не ответвление, сверка не нужна. Имя remote, если оно
+другое, — флаг `--remote`.
+
 Перед публикацией, в том числе после переноса коммита, повторить проверку на
 свежей целевой ветке. Новая коллизия требует повторного назначения ID и проверки
 ссылок; чужую карточку не перезаписывать. Критерий приёмки: два параллельных
@@ -186,7 +221,7 @@ ID из отчёта предварительный, резервировани�
 **SoT — `routing.yaml` целевого Pack** (WP-429 Ф6.1): `<PACK-repo>/pack/<domain>/routing.yaml` → `kinds.<KIND>.dir` даёт каноническую директорию для kind-кода кандидата (`DP.D`, `PD.METHOD`, `VR.M` и т.д.). Прочитать файл, найти секцию по префиксу ID кандидата:
 
 ```bash
-grep -A3 "^  <KIND>:" ~/IWE/<PACK-repo>/pack/<domain>/routing.yaml
+grep -A3 "^  <KIND>:" ${IWE_WORKSPACE:-$HOME/IWE}/<PACK-repo>/pack/<domain>/routing.yaml
 ```
 
 `dir:` → каноническая директория. `id_pattern:` → проверить соответствие имени файла. `frontmatter_check:` (если не `null`) → соответствующее поле/значение должно быть в кандидате.
@@ -221,11 +256,13 @@ ls <target_dir>/ | sort | grep -A5 -B5 "<ID-slug>"
 ```
 Для каждого соседнего файла: прочитать `summary:` или первые 3 строки тела — проверить на пересечение.
 
-**Шаг 2 — grep ключевых существительных**. Взять 2-3 ключевых существительных из имени кандидата. Искать в целевом Pack-репо:
+**Шаг 2 — поиск ключевых существительных по файлам Pack пользователя**. Взять 2-3 ключевых существительных из имени кандидата. Искать в файлах целевого Pack, не в индексе платформы (issue #1514: индекс платформы может не видеть Pack пользователя):
 ```bash
-grep -ri "<ключевое_слово>" ~/IWE/<PACK-repo>/pack/ --include="*.md" -l | head -10
+KE_SCRIPTS="${IWE_SCRIPTS:-${IWE_TEMPLATE:-${IWE_ROOT:-$HOME/IWE}/FMT-exocortex-template}/scripts}"
+"$(bash "$KE_SCRIPTS/lib/find-python3.sh" --stdlib-only)" "$KE_SCRIPTS/pack-duplicate-check.py" --pack "${IWE_WORKSPACE:-$HOME/IWE}/<PACK-repo>" \
+  --id "<ID>" "<ключевое_слово_1>" "<ключевое_слово_2>"
 ```
-Если найдено совпадение: прочитать файл. Проверить:
+Строки `KEYWORD_MATCH <n> <файл>` — файлы с n совпавшими словами, лучшие первыми. Совпадение номера (`ID_LOCAL`) — не дубль, пока содержание не сверено. Если найдено совпадение: прочитать файл. Проверить:
 - **Перекрытие**: кандидат описывает то же самое другими словами → reject (дубликат), паттерн для R2.
 - **Противоречие**: кандидат утверждает обратное существующему → выяснить, какой новее/точнее; если новый кандидат вытесняет старый — accept + пометить в отчёте `supersedes: <ID>`.
 - **Уточнение**: кандидат добавляет деталь без конфликта → accept, добавить `see_also: [<ID>]` в frontmatter.
@@ -252,6 +289,11 @@ knowledge_search(query=<первые 400 символов текста канд�
 
 Отфильтровать из результатов: только сущности с ID типа `DP.*` или `PD.*` (game концепты, не гайды).
 Взять top-3 с наибольшей близостью.
+
+**Чью базу видит поиск (issue #1514).** `knowledge_search` ищет по базе, которую индексирует платформа. Для Pack, который пользователь ведёт как свою копию авторского, это обычно авторская база: ссылка `github_url` в выдаче ведёт не в хранилище пользователя. Тогда:
+- пустая выдача не значит «дублей нет» — основой остаётся проверка по файлам из Шага 4г;
+- совпавший номер с другим содержанием — коллизия номеров (Шаг 4б), не дубль;
+- в отчёте пометить `semantic_gate: skipped (индекс ≠ Pack пользователя)`, если ни одна находка не ведёт в хранилище пользователя и его источник не подключён к личному поиску (`personal_list_sources` пуст).
 
 **Шаг 2 — inline LLM-оценка** каждой пары (кандидат × сосед):
 
@@ -298,11 +340,12 @@ R15 выбирает вариант:
 
 **CLI-эквивалент** (для batch/автоматизации):
 ```bash
-cd ~/IWE/${IWE_GOVERNANCE_REPO:-DS-strategy}
+(cd ${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}
 OPENROUTER_API_KEY="sk-or-v1-..." WP429_DB_ID=3 WP429_TABLE=concept_graph.concepts \
   python3 inbox/WP-429/f2-poc/detector.py --check-candidate \
     --name "<имя кандидата>" \
     --text "<текст кандидата>"
+)
 ```
 
 ### Шаг 5. Запись в Pack и коммит
@@ -380,7 +423,7 @@ decisions:
 ````
 
 До публикации `publication` у принятого кандидата отсутствует. После штатного
-шлюза (`scripts/lib/publish-gate.sh` / `scripts/ds-publish.sh`) записать **конечный**
+шлюза `scripts/ds-publish.sh` записать **конечный**
 SHA, а не SHA до переноса коммита, и `blob` из `git rev-parse <SHA>:<путь-в-репо>`.
 Проверяющий сверяет реальный tip `origin` указанной ветки через `ls-remote`,
 достижимость SHA и точный blob `commit:target_path`. Он не делает fetch, commit
@@ -414,8 +457,11 @@ SHA, а не SHA до переноса коммита, и `blob` из `git rev-p
 Статус и служебную проекцию меняет только реконсилер, адресно по выбранному отчёту:
 
 ```bash
-bash "$GOV_DIR/scripts/ke-report-reconcile.sh" --reports-dir "$GOV_DIR/inbox/extraction-reports" --report "<имя отчёта>.md" --dry-run
-bash "$GOV_DIR/scripts/ke-report-reconcile.sh" --reports-dir "$GOV_DIR/inbox/extraction-reports" --report "<имя отчёта>.md"
+# Each step runs as a separate shell call: resolve both paths again (issue #1513).
+GOV_DIR="${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}"
+KE_SCRIPTS="${IWE_SCRIPTS:-${IWE_TEMPLATE:-${IWE_ROOT:-$HOME/IWE}/FMT-exocortex-template}/scripts}"
+bash "$KE_SCRIPTS/ke-report-reconcile.sh" --reports-dir "$GOV_DIR/inbox/extraction-reports" --report "<имя отчёта>.md" --dry-run
+bash "$KE_SCRIPTS/ke-report-reconcile.sh" --reports-dir "$GOV_DIR/inbox/extraction-reports" --report "<имя отчёта>.md"
 ```
 
 `--report` можно повторить. Запись всей очереди требует отдельного явного `--all`;

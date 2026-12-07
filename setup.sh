@@ -3,12 +3,12 @@
 # Configures a forked FMT-exocortex-template: placeholders, memory, launchd, DS-strategy
 #
 # Usage:
-#   bash setup.sh          # Полная установка (git + GitHub CLI + Claude Code + автоматизация)
-#   bash setup.sh --core   # Минимальная установка (только git, без сети)
+#   bash setup.sh          # Full installation (git + GitHub CLI + Claude Code + automation)
+#   bash setup.sh --core   # Minimal installation (git only, no network)
 #
 set -e
 
-VERSION="0.7.0"  # WP-273 Этап 2: Generated runtime architecture (F)
+VERSION="0.7.0"  # WP-273 Stage 2: Generated runtime architecture (F)
 DRY_RUN=false
 CORE_ONLY=false
 VALIDATE_ONLY=false
@@ -115,8 +115,8 @@ if $VALIDATE_ONLY; then
     else
         echo "  ⚠ extensions/ не найдена (опционально)"
     fi
-    # issue #348: в репозитории лежит только образец; рабочий params.yaml создаётся
-    # build-runtime.sh в корне установки и под git-контроль шаблона не попадает.
+    # issue #348: the repository holds only a sample; the working params.yaml is created
+    # by build-runtime.sh at the installation root and does not end up under the template's git control.
     if [ -f "$SCRIPT_DIR/params.yaml.example" ]; then
         echo "  ✓ params.yaml.example (образец параметров)"
     else
@@ -128,9 +128,9 @@ if $VALIDATE_ONLY; then
     echo "  MCP подключается через claude.ai/settings/connectors"
     echo "  Проверьте командой /mcp в Claude Code"
 
-    # Delegate структурные инварианты валидатору шаблона (installed-режим:
-    # пропускает чеки, легитимно нарушаемые после setup — /Users/, /opt/homebrew, MEMORY skeleton).
-    # См. setup/validate-template.sh — единый источник чеков 1, 5, 6, 7.
+    # Delegate structural invariants to the template validator (installed mode:
+    # skips checks that are legitimately violated after setup — /Users/, /opt/homebrew, MEMORY skeleton).
+    # See setup/validate-template.sh — the single source of checks 1, 5, 6, 7.
     if [ -x "$SCRIPT_DIR/setup/validate-template.sh" ] || [ -f "$SCRIPT_DIR/setup/validate-template.sh" ]; then
         echo ""
         echo "[5/5] Структурные инварианты (delegate → validate-template.sh --mode=installed)..."
@@ -203,7 +203,7 @@ check_command() {
     fi
 }
 
-# Git — обязателен всегда
+# Git — always required
 check_command "git" "Git" "xcode-select --install"
 
 # Git identity — required in every mode: step 6 makes the initial commit of the
@@ -227,8 +227,8 @@ if command -v git >/dev/null 2>&1; then
     [ -z "$_ID_PROBE" ] || rm -rf "$_ID_PROBE"
 fi
 
-# jq — обязателен всегда: .claude/hooks/dry-run-gate.sh (устанавливается в любом режиме,
-# см. шаг 4b) fail-closed блокирует ВСЕ tool calls без jq, без явного предупреждения (issue #192).
+# jq — always required: .claude/hooks/dry-run-gate.sh (installed in any mode,
+# see step 4b) fail-closed blocks ALL tool calls without jq, with no explicit warning (issue #192).
 check_command "jq" "jq" "brew install jq (Linux: apt install jq / dnf install jq)"
 
 if $CORE_ONLY; then
@@ -236,14 +236,14 @@ if $CORE_ONLY; then
     echo "  Режим --core: проверяются только обязательные зависимости (git)."
     echo "  GitHub CLI, Node.js, Claude Code — не требуются."
 else
-    # В CI-режиме (SETUP_CI=1) node/npm/claude — необязательны: Test 10 проверяет delivery
-    # и role-installation, а не наличие runtime-инструментов на машине.
-    # Паттерн уже установлен для gh auth ниже (строка с SETUP_CI).
+    # In CI mode (SETUP_CI=1) node/npm/claude are optional: Test 10 checks delivery
+    # and role installation, not the presence of runtime tools on the machine.
+    # The pattern is already set for gh auth below (the line with SETUP_CI).
     _TOOL_REQUIRED="${SETUP_CI:+false}"; _TOOL_REQUIRED="${_TOOL_REQUIRED:-true}"
     check_command "gh" "GitHub CLI" "brew install gh" "$_TOOL_REQUIRED"
     check_command "node" "Node.js" "brew install node (or https://nodejs.org)" "$_TOOL_REQUIRED"
     check_command "npm" "npm" "Comes with Node.js" "$_TOOL_REQUIRED"
-    # Multi-agent support: Claude Code, Kimi Code, Hermes — любой из них подходит
+    # Multi-agent support: Claude Code, Kimi Code, Hermes — any of them will do
     AI_CLI_CANDIDATES="${AI_CLI_CANDIDATES:-claude kimi-code kimi hermes}"
     _AGENT_FOUND=false
     for _agent_cmd in $AI_CLI_CANDIDATES; do
@@ -310,7 +310,7 @@ else
     WORKSPACE_DIR="${WORKSPACE_DIR/#\~/$HOME}"
 
     if $CORE_ONLY; then
-        # Core: используем defaults, не спрашиваем Claude-специфичные параметры
+        # Core: use defaults, do not ask Claude-specific parameters
         CLAUDE_PATH="${AI_CLI:-claude}"
         TIMEZONE_HOUR="4"
         TIMEZONE_DESC="4:00 (местное время)"
@@ -355,7 +355,7 @@ iwe_claude_project_slug() {
 }
 
 # hash_file FILE — the file's sha256, as update.sh computes it.
-# KEEP IN SYNC with update.sh — the same function body; setup/test-update-edge-cases.sh (T47) fails
+# KEEP IN SYNC with update.sh — the same function body; scripts/tests/test-update-edge-cases.sh (T47) fails
 # when the copies diverge.
 hash_file() {
     if command -v shasum >/dev/null 2>&1; then
@@ -365,12 +365,22 @@ hash_file() {
     fi
 }
 
+# Reject an unusable proof record before parsing it; never truncate it (#1010).
+# KEEP IN SYNC with setup.sh/update.sh.
+memory_record_size_ok() {
+    local file="$1" size
+    [ ! -L "$file" ] && [ -f "$file" ] && [ -r "$file" ] || return 1
+    size=$(stat -c %s "$file" 2>/dev/null || stat -f %z "$file" 2>/dev/null) || return 1
+    case "$size" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$size" -le 1048576 ]
+}
+
 # memory_record_put FILE KEY HASH — the record of installed memory versions
 # ($WORKSPACE_DIR/.memory-deployed.tsv, one "key<TAB>sha256" line per file): afterwards its line for
 # KEY says HASH. update.sh reads it to tell a memory copy nobody changed from an edited one (issues
 # #965/#967). Written through a temporary file and mv; a record that is a link, no regular file or
 # unreadable is left as it is; returns non-zero, without a word, when it does not write.
-# KEEP IN SYNC with update.sh — the same function body; setup/test-update-edge-cases.sh (T47) fails
+# KEEP IN SYNC with update.sh — the same function body; scripts/tests/test-update-edge-cases.sh (T47) fails
 # when the copies diverge.
 memory_record_put() {
     local file="$1" key="$2" hash="$3" tmp line value tab
@@ -379,6 +389,9 @@ memory_record_put() {
     [ "${#hash}" -eq 64 ] || return 1
     if [ -L "$file" ] || { [ -e "$file" ] && { [ ! -f "$file" ] || [ ! -r "$file" ]; }; }; then
         return 1
+    fi
+    if [ -e "$file" ]; then
+        memory_record_size_ok "$file" || return 1
     fi
     tmp=$(mktemp "$file.XXXXXX" 2>/dev/null) || return 1
     if [ -f "$file" ]; then
@@ -390,7 +403,8 @@ memory_record_put() {
             [ "${line%"$tab"*}" = "$key" ] || printf '%s\n' "$line"
         done < "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
     fi
-    if printf '%s\t%s\n' "$key" "$hash" >> "$tmp" && mv -f "$tmp" "$file"; then
+    if printf '%s\t%s\n' "$key" "$hash" >> "$tmp" \
+        && memory_record_size_ok "$tmp" && mv -f "$tmp" "$file"; then
         return 0
     fi
     rm -f "$tmp"
@@ -399,7 +413,7 @@ memory_record_put() {
 
 CLAUDE_PROJECT_SLUG="$(iwe_claude_project_slug "$WORKSPACE_DIR")"
 
-# === Governance repo contract (WP-560 Ф5-Phase-2) ===
+# === Governance repo contract (WP-560 Phase 5-Phase-2) ===
 # Single machine-readable source for the governance repo's default name and
 # the content markers that identify one as "the" governance repo — shared
 # with the server side (aisystant/github-integration-service,
@@ -468,7 +482,7 @@ validate_governance_repo_name() {
     esac
 }
 validate_governance_repo_name "$GOVERNANCE_REPO"
-# Scope note (WP-560 Ф5-Phase-2 review, 02.09; fail-closed added 11.09; the
+# Scope note (WP-560 Phase 5-Phase-2 review, 02.09; fail-closed added 11.09; the
 # separate GOVERNANCE_CONTRACT_DEFAULT_REPO pre-check folded in the same day,
 # peer-review round 2 — it used to run before this loop and short-circuit it
 # whenever the default-named directory existed, so a second, differently
@@ -517,7 +531,7 @@ if [ -d "$WORKSPACE_DIR/$GOVERNANCE_REPO" ] && [ -d "$TEMPLATE_DIR" ]; then
     fi
 fi
 
-# IWE_TEMPLATE = путь к FMT-репо (где живёт setup.sh).
+# IWE_TEMPLATE = path to the FMT repo (where setup.sh lives).
 IWE_TEMPLATE_PATH="$TEMPLATE_DIR"
 
 echo ""
@@ -559,9 +573,9 @@ if ! $DRY_RUN && [ -z "${SETUP_CI:-}" ]; then
 fi
 
 # === Save configuration to .exocortex.env ===
-# WP-273 Этап 2: .exocortex.env живёт в $WORKSPACE_DIR/, не в FMT.
-# FMT остаётся clean upstream (immutable). Все substituted значения генерируются
-# build-runtime.sh в $WORKSPACE_DIR/.iwe-runtime/.
+# WP-273 Stage 2: .exocortex.env lives in $WORKSPACE_DIR/, not in FMT.
+# FMT stays a clean upstream (immutable). All substituted values are generated by
+# build-runtime.sh in $WORKSPACE_DIR/.iwe-runtime/.
 ENV_FILE="$WORKSPACE_DIR/.exocortex.env"
 IWE_RUNTIME_PATH="$WORKSPACE_DIR/.iwe-runtime"
 # issue #805: build-runtime.sh --dry-run has no fresh-checkout exception —
@@ -571,6 +585,8 @@ IWE_RUNTIME_PATH="$WORKSPACE_DIR/.iwe-runtime"
 # something real to read, without touching $WORKSPACE_DIR at all.
 DRY_RUN_ENV_FILE=$(mktemp)
 trap 'rm -f "$DRY_RUN_ENV_FILE"' EXIT
+# The here-document is unquoted so that the values expand: a backtick or $( in its text runs a command
+# (0.43 early checks: a quoted word in backticks ran `source` with no argument on every install).
 cat > "$DRY_RUN_ENV_FILE" <<ENVEOF
 # Exocortex configuration (generated by setup.sh v$VERSION)
 # This file is read by build-runtime.sh / update.sh to substitute placeholders.
@@ -578,7 +594,7 @@ cat > "$DRY_RUN_ENV_FILE" <<ENVEOF
 # Do not add shell commands — only KEY=VALUE lines are allowed.
 
 # === Core (substituted into runtime files via build-runtime.sh) ===
-# issue #223: значения ВСЕГДА в кавычках — файл читается через `source`,
+# issue #223: значения ВСЕГДА в кавычках — файл читается через «source»,
 # непроцитированное значение с пробелом (напр. TIMEZONE_DESC=4:00 UTC)
 # ломает sourcing: bash трактует хвост как команду ("UTC: command not found").
 GITHUB_USER="$GITHUB_USER"
@@ -619,9 +635,9 @@ else
 fi
 
 # === 1. Build generated runtime (.iwe-runtime/) ===
-# WP-273 Этап 2: substituted-файлы живут в $WORKSPACE_DIR/.iwe-runtime/
-# (Generated runtime, F). FMT остаётся clean upstream — никаких sed по $TEMPLATE_DIR.
-# Реестр overlay-файлов: .claude/runtime-overlay.yaml. Реализация: setup/build-runtime.sh.
+# WP-273 Stage 2: substituted files live in $WORKSPACE_DIR/.iwe-runtime/
+# (Generated runtime, F). FMT stays a clean upstream — no sed over $TEMPLATE_DIR.
+# Registry of overlay files: .claude/runtime-overlay.yaml. Implementation: setup/build-runtime.sh.
 echo ""
 echo "[1/6] Building generated runtime..."
 
@@ -746,9 +762,11 @@ fi
 echo "[3/6] Installing memory..."
 CLAUDE_MEMORY_DIR="$HOME/.claude/projects/$CLAUDE_PROJECT_SLUG/memory"
 if $DRY_RUN; then
-    MEM_COUNT=$(ls "$TEMPLATE_DIR/memory/"*.md 2>/dev/null | wc -l | tr -d ' ')
-    YAML_COUNT=$(ls "$TEMPLATE_DIR/memory/"*.yaml "$TEMPLATE_DIR/memory/"*.yml 2>/dev/null | wc -l | tr -d ' ')
-    echo "  [DRY RUN] Would copy $MEM_COUNT .md + $YAML_COUNT .yaml/.yml memory files → $CLAUDE_MEMORY_DIR/"
+    # Recursive find, not a top-level glob: memory/ has nested paths (memory/reference/agent-core.md)
+    # that a "$TEMPLATE_DIR/memory/"*.md glob never matches (issue #1105).
+    MEM_COUNT=$(find "$TEMPLATE_DIR/memory" -type f -name "*.md" 2>/dev/null | wc -l | tr -d ' ')
+    YAML_COUNT=$(find "$TEMPLATE_DIR/memory" -type f \( -name "*.yaml" -o -name "*.yml" \) 2>/dev/null | wc -l | tr -d ' ')
+    echo "  [DRY RUN] Would copy $MEM_COUNT .md + $YAML_COUNT .yaml/.yml memory files (recursively) → $CLAUDE_MEMORY_DIR/"
     if [ ! -e "$WORKSPACE_DIR/memory" ]; then
         echo "  [DRY RUN] Would create symlink: $WORKSPACE_DIR/memory → $CLAUDE_MEMORY_DIR"
     else
@@ -756,20 +774,22 @@ if $DRY_RUN; then
     fi
 else
     mkdir -p "$CLAUDE_MEMORY_DIR"
-    cp "$TEMPLATE_DIR/memory/"*.md "$CLAUDE_MEMORY_DIR/"
-    # Deliver yaml/yml configs (e.g. day-rhythm-config.yaml) alongside .md files
-    for f in "$TEMPLATE_DIR/memory/"*.yaml "$TEMPLATE_DIR/memory/"*.yml; do
-        [ -f "$f" ] && cp "$f" "$CLAUDE_MEMORY_DIR/"
-    done
-    echo "  Copied to $CLAUDE_MEMORY_DIR"
+    # issue #1105: recurse into memory/** instead of globbing only the top level, so nested
+    # files (memory/reference/agent-core.md) are delivered on a fresh install too — mirrors
+    # update.sh's relative-path delivery (issue #287/#294), which keeps nesting via
+    # "${fpath#memory/}" rather than basename, both in repair_pass() and in Step 6 propagation.
     # issues #965/#967: record what was installed, so update.sh can later prove a copy nobody
     # changed untouched and refresh it. A record that cannot be written only costs that proof.
     MEMORY_RECORD_FAILED=false
-    for f in "$TEMPLATE_DIR/memory/"*.md "$TEMPLATE_DIR/memory/"*.yaml "$TEMPLATE_DIR/memory/"*.yml; do
-        [ -f "$f" ] || continue
-        memory_record_put "$WORKSPACE_DIR/.memory-deployed.tsv" "memory/$(basename "$f")" \
-            "$(hash_file "$CLAUDE_MEMORY_DIR/$(basename "$f")")" || MEMORY_RECORD_FAILED=true
-    done
+    while IFS= read -r -d '' f; do
+        rel="${f#"$TEMPLATE_DIR"/memory/}"
+        dst="$CLAUDE_MEMORY_DIR/$rel"
+        mkdir -p "$(dirname "$dst")"
+        cp "$f" "$dst"
+        memory_record_put "$WORKSPACE_DIR/.memory-deployed.tsv" "memory/$rel" \
+            "$(hash_file "$dst")" || MEMORY_RECORD_FAILED=true
+    done < <(find "$TEMPLATE_DIR/memory" -type f \( -name "*.md" -o -name "*.yaml" -o -name "*.yml" \) -print0 2>/dev/null)
+    echo "  Copied to $CLAUDE_MEMORY_DIR"
     if $MEMORY_RECORD_FAILED; then
         echo "  ВНИМАНИЕ: не удалось записать $WORKSPACE_DIR/.memory-deployed.tsv; update.sh будет отличать нетронутые файлы памяти от изменённых по другим признакам." >&2
     fi
@@ -838,26 +858,140 @@ else
         echo "  Знаниевые MCP-серверы подключаются через Gateway (автоматически):"
         echo ""
         echo "  .mcp.json содержит iwe-knowledge → https://mcp.aisystant.com/mcp"
-        echo "  T1-T2: при первом запуске откроется браузер (OAuth через Ory)."
-        echo "  T3-T4: CLI-режим (IWE_TIER=T3 в env или tier: T3 в ~/.iwe/config.yaml)."
+        echo "  При первом запуске откроется браузер (OAuth через Ory)."
         echo "  Необходима подписка «Инженерия интеллекта» (ранее «Бесконечное развитие»)."
         echo "  После входа: /mcp в Claude Code."
     fi
 fi
 
+# A repeated setup.sh over a ready installation (WP-529, 0.43 early checks, Г) replaced the user's
+# .codex/config.toml, .codex/hooks.json and edited hooks without a copy. The rules now follow update.sh:
+# the Codex project config is the user's and stays, .codex/hooks.json is merged, and every other hook
+# file the copy replaces with other bytes is kept in one backup folder of this run, named in the output.
+SETUP_BACKUP_RUN=""
+
+# backup_before_setup_overwrite REL — copy $WORKSPACE_DIR/REL to the run's backup folder and say so.
+# Non-zero when the copy could not be saved: the caller must then leave the file as it is.
+backup_before_setup_overwrite() {
+    local rel="$1" copy
+    if [ -z "$SETUP_BACKUP_RUN" ]; then
+        SETUP_BACKUP_RUN="$WORKSPACE_DIR/.backups/setup-pre-overwrite/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    fi
+    copy="$SETUP_BACKUP_RUN/$rel"
+    if [ -L "$WORKSPACE_DIR/.backups" ] || ! mkdir -p "$(dirname "$copy")" || ! cp -p "$WORKSPACE_DIR/$rel" "$copy"; then
+        echo "  ⚠ $rel — не заменён: не удалось сохранить копию вашей версии в $SETUP_BACKUP_RUN" >&2
+        return 1
+    fi
+    SETUP_BACKUP_FILE="$copy"
+}
+
+# install_platform_tree SRC_DIR REL_DIR — copy every file of SRC_DIR to $WORKSPACE_DIR/REL_DIR. A file
+# there that differs from the template's is saved first (backup_before_setup_overwrite); the workspace
+# .codex/config.toml is never replaced and .codex/hooks.json is merged (install_codex_hooks).
+install_platform_tree() {
+    local src_dir="$1" rel_dir="$2" src rel dst
+    while IFS= read -r src; do
+        rel="$rel_dir/${src#"$src_dir"/}"
+        dst="$WORKSPACE_DIR/$rel"
+        mkdir -p "$(dirname "$dst")"
+        if [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
+            cp "$src" "$dst"
+            continue
+        fi
+        if [ -d "$dst" ]; then
+            echo "  ○ $rel — на этом месте ваша папка, оставлена как есть (файл шаблона не установлен)."
+            continue
+        fi
+        cmp -s "$src" "$dst" && continue
+        case "$rel" in
+            .codex/config.toml)
+                echo "  ○ $rel — ваш файл настроек Codex оставлен как есть (повторная установка его не заменяет)."
+                grep -qE '^[^#]*IWE_AGENT[[:space:]]*=[[:space:]]*"codex"' "$dst" \
+                    || echo "    В нём нет имени агента для скриптов IWE; добавьте раздел из шаблона: diff \"$src\" \"$dst\""
+                continue
+                ;;
+            .codex/hooks.json)
+                install_codex_hooks "$src" "$rel" && continue
+                ;;
+        esac
+        backup_before_setup_overwrite "$rel" || continue
+        put_platform_file "$src" "$rel" || continue
+        echo "  ⚠ $rel — ваша версия отличалась от шаблона и заменена; копия: $SETUP_BACKUP_FILE"
+    done < <(find "$src_dir" -type f | LC_ALL=C sort)
+}
+
+# put_platform_file SRC REL — write SRC to $WORKSPACE_DIR/REL. 0.43 code audit, finding install-4: a
+# hook or the Codex wiring that is a symbolic link was written through it, so the platform guards landed
+# in the file the link pointed to (a personal one, outside the workspace). A link is replaced by a regular
+# file with SRC's content, written next to it first (so a failed copy leaves the link in place); the file
+# it pointed to stays as it was. Non-zero when nothing was written.
+put_platform_file() {
+    local src="$1" rel="$2" dst="$WORKSPACE_DIR/$2" target tmp
+    if [ ! -L "$dst" ]; then
+        cp "$src" "$dst"
+        return
+    fi
+    target=$(readlink "$dst")
+    tmp=$(mktemp "$dst.setup-XXXXXX") || return 1
+    if cp -p "$src" "$tmp" && rm -f "$dst" && mv -f "$tmp" "$dst"; then
+        echo "  ⚠ $rel был ссылкой на $target: на месте ссылки теперь обычный файл шаблона, файл по ссылке не изменён."
+        return 0
+    fi
+    rm -f "$tmp"
+    echo "  ⚠ $rel — ссылка на $target не заменена файлом шаблона; уберите ссылку и повторите установку."
+    return 1
+}
+
+# install_codex_hooks SRC REL — merge the template's .codex/hooks.json into the user's one with the
+# merge update.sh uses (.claude/scripts/codex-hooks-merge.py): the platform entries become the
+# template's, the user's own entries stay. 0 = done (merged, or the copy could not be saved and the file
+# stays); non-zero = no merge possible: the caller replaces the file whole, keeping a copy.
+install_codex_hooks() {
+    local src="$1" rel="$2" dst="$WORKSPACE_DIR/$2" merged report kept rc=0
+    local merger="$TEMPLATE_DIR/.claude/scripts/codex-hooks-merge.py"
+    if ! command -v python3 >/dev/null 2>&1 || [ ! -f "$merger" ]; then
+        echo "  ⚠ $rel — ваши записи не слить с записями платформы: нет python3 или $merger; файл заменяется целиком"
+        return 1
+    fi
+    merged=$(mktemp "${TMPDIR:-/tmp}/iwe-setup-codex-hooks.XXXXXX") || return 1
+    report=$(python3 "$merger" "$src" "$dst" "$merged" 2>"$merged.err") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "  ⚠ $rel — слить ваши записи с записями платформы не удалось ($(head -1 "$merged.err")); файл заменяется целиком"
+        rm -f "$merged" "$merged.err"
+        return 1
+    fi
+    rm -f "$merged.err"
+    if cmp -s "$merged" "$dst" || ! backup_before_setup_overwrite "$rel"; then
+        rm -f "$merged"
+        return 0
+    fi
+    if ! put_platform_file "$merged" "$rel"; then
+        rm -f "$merged"
+        return 0
+    fi
+    rm -f "$merged"
+    kept=$(printf '%s\n' "$report" | awk -F '\t' '$1 == "kept" { list = list (n++ ? "; " : "") $2 } END { if (n) printf "%d: %s", n, list }')
+    echo "  ✓ $rel — записи платформы обновлены, ваши записи сохранены (${kept:-своих записей нет}); прежняя версия: $SETUP_BACKUP_FILE"
+}
+
 # === 4b. Propagate skills, hooks, rules, lib, config, detectors, scripts, styles to workspace ===
 echo "[4b] Installing skills, hooks, rules, rules-lazy, lib, bin, config, detectors, scripts, styles..."
 if $DRY_RUN; then
     echo "  [DRY RUN] Would copy .claude/{skills,hooks,rules,rules-lazy,lib,bin,config,detectors,scripts,agents,styles}/ → $WORKSPACE_DIR/.claude/"
+    echo "  [DRY RUN] Would copy .codex/ → $WORKSPACE_DIR/.codex/"
 else
     mkdir -p "$WORKSPACE_DIR/.claude"
-    # lib/config/detectors — runtime dependencies капчер-шины (capture-bus.sh) и детекторов
-    # scripts — требуется скиллами (напр. load-extensions.sh)
-    # styles — дисциплина языковых стилей (WP-412)
+    # lib/config/detectors — runtime dependencies of the capture bus (capture-bus.sh) and detectors
+    # scripts — required by skills (e.g. load-extensions.sh)
+    # styles — language style discipline (WP-412)
     # rules-lazy — lazy-loaded rule expansions (role-prefixes-full), parity with update.sh
     for subdir in skills hooks rules rules-lazy lib bin config detectors scripts agents styles templates; do
         if [ -d "$TEMPLATE_DIR/.claude/$subdir" ]; then
-            cp -r "$TEMPLATE_DIR/.claude/$subdir" "$WORKSPACE_DIR/.claude/"
+            if [ "$subdir" = hooks ]; then
+                install_platform_tree "$TEMPLATE_DIR/.claude/hooks" .claude/hooks
+            else
+                cp -r "$TEMPLATE_DIR/.claude/$subdir" "$WORKSPACE_DIR/.claude/"
+            fi
             # .claude/bin holds extension-less executables (guarded-rm, issue #940)
             [ "$subdir" = bin ] && chmod +x "$WORKSPACE_DIR/.claude/bin/"* 2>/dev/null || true
             echo "  ✓ .claude/$subdir/ → $WORKSPACE_DIR/.claude/$subdir/"
@@ -865,8 +999,14 @@ else
     done
     # Copy settings.json (project-level, not local)
     if [ -f "$TEMPLATE_DIR/.claude/settings.json" ]; then
-        cp "$TEMPLATE_DIR/.claude/settings.json" "$WORKSPACE_DIR/.claude/settings.json"
-        echo "  ✓ .claude/settings.json"
+        if [ ! -f "$WORKSPACE_DIR/.claude/settings.json" ] \
+            || cmp -s "$TEMPLATE_DIR/.claude/settings.json" "$WORKSPACE_DIR/.claude/settings.json"; then
+            cp "$TEMPLATE_DIR/.claude/settings.json" "$WORKSPACE_DIR/.claude/settings.json"
+            echo "  ✓ .claude/settings.json"
+        elif backup_before_setup_overwrite .claude/settings.json; then
+            cp "$TEMPLATE_DIR/.claude/settings.json" "$WORKSPACE_DIR/.claude/settings.json"
+            echo "  ⚠ .claude/settings.json — ваша версия отличалась от шаблона и заменена; свои записи верните из копии: $SETUP_BACKUP_FILE"
+        fi
     fi
     # issue #891: settings.json above was the only loose top-level .claude/
     # file this installer ever copied. update-manifest.json declares several
@@ -885,6 +1025,12 @@ else
         cp "$f" "$WORKSPACE_DIR/.claude/$name"
         echo "  ✓ .claude/$name"
     done
+    # WP-592 F6: Codex reads hooks only from the folder it is started in (the workspace),
+    # never from this template folder one level down. The adapter finds the guards next to itself.
+    if [ -d "$TEMPLATE_DIR/.codex" ]; then
+        install_platform_tree "$TEMPLATE_DIR/.codex" .codex
+        echo "  ✓ .codex/ → $WORKSPACE_DIR/.codex/"
+    fi
 fi
 
 # Resolves IWE_TIER: env var → ~/.iwe/config.yaml → default T1
@@ -905,7 +1051,7 @@ MCP_TEMPLATE="$TEMPLATE_DIR/.mcp.json"
 MCP_DEST="$WORKSPACE_DIR/.mcp.json"
 MCP_USER_EXT="$WORKSPACE_DIR/extensions/mcp-user.json"
 
-# WP-7 Ф133 (live user report, Ruslan, 2026-09-09): extensions/ was already
+# WP-7 Phase 133 (live user report, Ruslan, 2026-09-09): extensions/ was already
 # read here (MCP_USER_EXT above) and by day-open-hooks-runner.sh's step 0,
 # but setup.sh never created it — day-open-hooks.sh's fail-closed contract
 # ("every install ships extensions/") aborted the canonical Day Open
@@ -921,7 +1067,7 @@ if $DRY_RUN; then
     _IWE_TIER=$(check_user_tier)
     echo "  [DRY RUN] Would generate $MCP_DEST (tier=$_IWE_TIER)"
     case "$_IWE_TIER" in
-        T3|T4) echo "    iwe-knowledge → https://mcp.aisystant.com/mcp (ict-token auth — требует IWE_ICT_TOKEN или ~/.iwe/config.yaml ict_token)" ;;
+        T3|T4) echo "    iwe-knowledge → https://mcp.aisystant.com/mcp (браузерный OAuth; ранее выданный ict_-пропуск, если задан, используется)" ;;
         *)     echo "    iwe-knowledge → https://mcp.aisystant.com/mcp (браузерный OAuth)" ;;
     esac
     if [ -f "$MCP_USER_EXT" ] && command -v jq >/dev/null 2>&1; then
@@ -934,79 +1080,71 @@ else
     _MCP_LOG="$WORKSPACE_DIR/logs/mcp-auth.log"
     mkdir -p "$WORKSPACE_DIR/logs" && touch "$_MCP_LOG"
 
+    # New ict_ tokens are no longer issued (WP-262): everyone signs in through the browser.
+    # A token issued earlier keeps working, so T3/T4 still honour it when configured:
+    # IWE_ICT_TOKEN env (primary) → ~/.iwe/config.yaml (best-effort)
+    # config.yaml expected format: ict_token: "ict_VALUE"  (no inline comments, no spaces in value)
+    _ICT_TOKEN=""
     case "$_IWE_TIER" in
         T3|T4)
-            # Resolve ict_ token: IWE_ICT_TOKEN env (primary) → ~/.iwe/config.yaml (best-effort)
-            # config.yaml expected format: ict_token: "ict_VALUE"  (no inline comments, no spaces in value)
             _ICT_TOKEN="${IWE_ICT_TOKEN:-}"
             if [ -z "$_ICT_TOKEN" ]; then
                 _cfg="${IWE_CONFIG:-$HOME/.iwe/config.yaml}"
                 if [ -f "$_cfg" ]; then
                     _ICT_TOKEN=$(grep -E '^ict_token[[:space:]]*:' "$_cfg" 2>/dev/null | head -1 | \
                         sed 's/^[[:space:]]*ict_token[[:space:]]*:[[:space:]]*//' | \
-                        tr -d '"' | tr -d "'" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                        tr -d '"' | tr -d "'" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//') || _ICT_TOKEN=""
                 fi
-            fi
-
-            if [ -n "$_ICT_TOKEN" ]; then
-                # Найдено ревью после #786/#811: ветка раньше строила .mcp.json
-                # с нуля через `jq -n '{"mcpServers":{"iwe-knowledge":...}}' >
-                # "$MCP_DEST"` — безусловный overwrite стирал ВСЕ остальные
-                # серверы шаблона (ext-railway и любые будущие), не только
-                # плейсхолдер. Теперь сначала копируем и подставляем плейсхолдеры
-                # тем же путём, что T1/T2 (install_workspace_instruction), затем
-                # мёржим аутентифицированный iwe-knowledge поверх остального.
-                _MCP_MERGE_OK=false
-                if install_workspace_instruction ".mcp.json"; then
-                    if jq --arg token "$_ICT_TOKEN" \
-                        '.mcpServers["iwe-knowledge"] = {"type":"http","url":"https://mcp.aisystant.com/mcp","headers":{"Authorization":("Bearer " + $token)}}' \
-                        "$MCP_DEST" > "$MCP_DEST.tmp" 2>/dev/null \
-                        && mv "$MCP_DEST.tmp" "$MCP_DEST"; then
-                        _MCP_MERGE_OK=true
-                    fi
-                    rm -f "$MCP_DEST.tmp"
-                fi
-                if $_MCP_MERGE_OK; then
-                    echo "  ✓ $MCP_DEST → iwe-knowledge (аутентифицирован, tier=$_IWE_TIER), остальные серверы шаблона сохранены"
-                    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) setup tier=$_IWE_TIER mode=ict_token" >> "$_MCP_LOG"
-                else
-                    echo "  ✗ jq error generating .mcp.json (check jq is installed)"
-                    _MCP_AUTH_INCOMPLETE=true
-                    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) setup tier=$_IWE_TIER mode=jq_error" >> "$_MCP_LOG"
-                fi
-            else
-                echo ""
-                echo "  ✗ Tier=$_IWE_TIER — токен аутентификации не найден. .mcp.json не записан."
-                echo "  ─────────────────────────────────────────────────────────────"
-                echo "  Для активации T3-доступа к знаниям:"
-                echo "  1. Напишите боту @aisystant_bot команду: /connect_external"
-                echo "  2. Добавьте токен в ~/.iwe/config.yaml:"
-                echo "     ict_token: \"ict_ВАШТОКЕН\""
-                echo "     (или: export IWE_ICT_TOKEN=ict_ВАШТОКЕН && bash setup.sh)"
-                echo "  ─────────────────────────────────────────────────────────────"
-                _MCP_AUTH_INCOMPLETE=true
-                echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) setup tier=$_IWE_TIER mode=missing_token" >> "$_MCP_LOG"
-            fi
-            ;;
-        *)
-            # issue #786: голый cp копировал .mcp.json мимо процедуры подстановки
-            # плейсхолдеров — {{HOME_DIR}} доезжал буквально, ext-railway не мог
-            # стартовать никогда. install_workspace_instruction — тот же атомарный
-            # copy+sed+move, что уже используют CLAUDE.md/AGENTS.md выше по файлу.
-            if install_workspace_instruction ".mcp.json"; then
-                echo "  ✓ $MCP_DEST → iwe-knowledge (браузерный OAuth, tier=$_IWE_TIER)"
-                echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) setup tier=$_IWE_TIER mode=browser" >> "$_MCP_LOG"
-            else
-                # Codex review (2026-09-13): раньше success-строки печатались
-                # безусловно даже при провале записи — ложный "успех" после
-                # реального сбоя. Провал теперь идёт в ту же ветку, что и
-                # остальные MCP_AUTH_INCOMPLETE-случаи выше по файлу.
-                echo "  ✗ не удалось записать $MCP_DEST"
-                _MCP_AUTH_INCOMPLETE=true
-                echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) setup tier=$_IWE_TIER mode=write_error" >> "$_MCP_LOG"
             fi
             ;;
     esac
+
+    if [ -n "$_ICT_TOKEN" ]; then
+        # Found by review after #786/#811: the branch used to build .mcp.json
+        # from scratch via `jq -n '{"mcpServers":{"iwe-knowledge":...}}' >
+        # "$MCP_DEST"` — the unconditional overwrite erased ALL other
+        # template servers (ext-railway and any future ones), not just the
+        # placeholder. Now we first copy and substitute the placeholders
+        # by the same path as the browser branch (install_workspace_instruction),
+        # then merge the authenticated iwe-knowledge over the rest.
+        _MCP_MERGE_OK=false
+        if install_workspace_instruction ".mcp.json"; then
+            if jq --arg token "$_ICT_TOKEN" \
+                '.mcpServers["iwe-knowledge"] = {"type":"http","url":"https://mcp.aisystant.com/mcp","headers":{"Authorization":("Bearer " + $token)}}' \
+                "$MCP_DEST" > "$MCP_DEST.tmp" 2>/dev/null \
+                && mv "$MCP_DEST.tmp" "$MCP_DEST"; then
+                _MCP_MERGE_OK=true
+            fi
+            rm -f "$MCP_DEST.tmp"
+        fi
+        if $_MCP_MERGE_OK; then
+            echo "  ✓ $MCP_DEST → iwe-knowledge (аутентифицирован, tier=$_IWE_TIER), остальные серверы шаблона сохранены"
+            echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) setup tier=$_IWE_TIER mode=ict_token" >> "$_MCP_LOG"
+        else
+            echo "  ✗ jq error generating .mcp.json (check jq is installed)"
+            _MCP_AUTH_INCOMPLETE=true
+            echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) setup tier=$_IWE_TIER mode=jq_error" >> "$_MCP_LOG"
+        fi
+    elif [ -f "$MCP_DEST" ] && { [ "$_IWE_TIER" = T3 ] || [ "$_IWE_TIER" = T4 ]; }; then
+        # An existing T3/T4 file may hold an earlier token that cannot be issued again.
+        echo "  ○ $MCP_DEST уже есть — оставлен без изменений (tier=$_IWE_TIER)"
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) setup tier=$_IWE_TIER mode=kept" >> "$_MCP_LOG"
+    # issue #786: a bare cp copied .mcp.json bypassing the placeholder
+    # substitution procedure — {{HOME_DIR}} arrived literally, ext-railway could
+    # never start. install_workspace_instruction is the same atomic
+    # copy+sed+move that CLAUDE.md/AGENTS.md already use earlier in the file.
+    elif install_workspace_instruction ".mcp.json"; then
+        echo "  ✓ $MCP_DEST → iwe-knowledge (браузерный OAuth, tier=$_IWE_TIER)"
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) setup tier=$_IWE_TIER mode=browser" >> "$_MCP_LOG"
+    else
+        # Codex review (2026-09-13): success lines used to be printed
+        # unconditionally even when the write failed — a false "success" after
+        # a real failure. A failure now goes to the same branch as the
+        # other MCP_AUTH_INCOMPLETE cases earlier in the file.
+        echo "  ✗ не удалось записать $MCP_DEST"
+        _MCP_AUTH_INCOMPLETE=true
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) setup tier=$_IWE_TIER mode=write_error" >> "$_MCP_LOG"
+    fi
 
     # Merge extensions/mcp-user.json if it exists and has content (skip if MCP_DEST was not written)
     if [ -f "$MCP_USER_EXT" ] && [ -f "$MCP_DEST" ]; then
@@ -1027,13 +1165,13 @@ else
 fi
 
 # === 4d. IWE environment variables (WP-219, DP.FM.009) ===
-# Lookup-слой для путей к скриптам: протоколы и скиллы ссылаются на
-# $IWE_SCRIPTS / $IWE_ROLES, а не на абсолютные пути. Перемещение скрипта
-# ломает одну переменную, а не N протоколов.
+# Lookup layer for script paths: protocols and skills refer to
+# $IWE_SCRIPTS / $IWE_ROLES rather than absolute paths. Moving a script
+# breaks one variable, not N protocols.
 #
 # Source-of-truth: setup/install-iwe-paths.sh (WP-273 R5).
-# Раньше блок дублировался здесь и в migrate-to-runtime-target.sh не было —
-# при миграции ~/.iwe-paths не апгрейдился (R5.3 Евгения, 27 апр).
+# Previously the block was duplicated here and migrate-to-runtime-target.sh did not have it —
+# on migration ~/.iwe-paths was not upgraded (R5.3 Evgeny, 27 Apr).
 echo "[4d] Installing IWE environment variables..."
 
 if $DRY_RUN; then
@@ -1046,7 +1184,7 @@ else
 fi
 
 # === 4e. Generate executor-catalog.yaml for task routing (issue #197) ===
-# route-task.sh (DP.ROLE.059, Маршрутизатор) looks this up at
+# route-task.sh (DP.ROLE.059, Router) looks this up at
 # WP-529 F6 (#463): one visible PyYAML preflight instead of per-script
 # surprises. Warning only — never blocks install: calendar/news/wp-sweep are
 # optional features and every consumer now fails with an explicit dependency
@@ -1068,6 +1206,8 @@ else
     else
         echo "    Установи: brew install python3 && pip3 install pyyaml"
     fi
+    echo "    Если python3 3.10+ уже стоит, не хватает только библиотеки: python3 -m pip install --user pyyaml"
+    echo "    Без неё коммит плана дня с настроенным day-rhythm-config.yaml будет отклонён («python3 не резолвится»)."
 fi
 
 # The catalog belongs inside the governance repo. Do not call this helper until
@@ -1104,11 +1244,11 @@ if $DRY_RUN; then
     echo "[DRY RUN] Would regenerate hot-files.list (IWE_GOVERNANCE_REPO=$GOVERNANCE_REPO)"
 else
     echo "[4f] Regenerating hot-files.list..."
-    # POLICY (2026-08-23, матрица v0.38.7 находка 6, консенсус с codex):
-    # критичные IWE_*-переменные передаются генераторам ЯВНО из переменных
-    # самого setup — унаследованный env другого workspace не должен решать,
-    # куда пишет установка. Живой случай: exported IWE_RUNTIME workspace A
-    # побеждал переданный IWE_ROOT, и hot-files.list уезжал в чужой runtime.
+    # POLICY (2026-08-23, matrix v0.38.7 finding 6, consensus with codex):
+    # critical IWE_* variables are passed to the generators EXPLICITLY from the variables
+    # of setup itself — the inherited env of another workspace must not decide
+    # where the installation writes. Live case: the exported IWE_RUNTIME of workspace A
+    # won over the passed IWE_ROOT, and hot-files.list ended up in someone else's runtime.
     if HOTFILES_OUTPUT=$(IWE_ROOT="$WORKSPACE_DIR" IWE_RUNTIME="$IWE_RUNTIME_PATH" IWE_GOVERNANCE_REPO="$GOVERNANCE_REPO" bash "$TEMPLATE_DIR/scripts/generate-hot-files-list.sh" 2>&1); then
         echo "$HOTFILES_OUTPUT" | sed 's/^/  /'
     else
@@ -1118,19 +1258,78 @@ else
     fi
 fi
 
+# === 4g. Skills for DeepSeek Harness (DSH) ===
+# Skills live in <workspace>/.claude/skills. Claude Code reads that directory by
+# itself; DSH discovers skills only in .dsh/skills and .agents/skills, so without
+# this step a DSH agent sees none of the template's skills and every protocol that
+# starts with a skill (day-open, wp-new, artifactor) degrades to reading files.
+# Source-of-truth: setup/install-dsh-skills.sh. Idempotent, and a no-op when DSH
+# is not installed — an installation without DSH must not grow a ~/.dsh.
+if $DRY_RUN; then
+    bash "$TEMPLATE_DIR/setup/install-dsh-skills.sh" \
+        --workspace "$WORKSPACE_DIR" --dry-run 2>&1 | sed 's/^/  /'
+else
+    echo "[4g] Connecting template skills to DeepSeek Harness..."
+    if DSH_SKILLS_OUTPUT=$(bash "$TEMPLATE_DIR/setup/install-dsh-skills.sh" --workspace "$WORKSPACE_DIR" 2>&1); then
+        printf '%s\n' "$DSH_SKILLS_OUTPUT" | sed 's/^/  /'
+    else
+        printf '%s\n' "$DSH_SKILLS_OUTPUT" | sed 's/^/  /'
+        echo "  ⚠ навыки для DSH не подключены — запусти вручную:"
+        echo "    bash $TEMPLATE_DIR/setup/install-dsh-skills.sh --workspace $WORKSPACE_DIR"
+    fi
+fi
+
+# === 4h. Skills for Codex: per-skill links in .agents/skills (WP-592 F7) ===
+# Codex reads skills only from <workspace>/.agents/skills. One relative symlink per
+# skill whose header lists codex in runs_on; no copies, so the skill is edited in
+# one place. Foreign files there are left untouched and reported. Never blocks install.
+if [ -z "$YAML_PYTHON3" ]; then
+    echo "  ⚠ навыки для Codex не подключены: нет python3 с PyYAML (см. предупреждение выше)."
+elif $DRY_RUN; then
+    # In a dry run step 4b copied nothing, so a fresh workspace has no skills yet.
+    if [ -d "$WORKSPACE_DIR/.claude/skills" ]; then
+        "$YAML_PYTHON3" "$TEMPLATE_DIR/scripts/skill_links.py" --workspace "$WORKSPACE_DIR" --dry-run 2>&1 | tail -1 | sed 's/^/  /'
+    else
+        echo "  [DRY RUN] Would link template skills for Codex in $WORKSPACE_DIR/.agents/skills"
+    fi
+else
+    echo "[4h] Connecting template skills to Codex..."
+    if ! SKILL_LINKS_OUTPUT=$("$YAML_PYTHON3" "$TEMPLATE_DIR/scripts/skill_links.py" --workspace "$WORKSPACE_DIR" 2>&1); then
+        echo "  ⚠ навыки для Codex не подключены — запусти вручную:"
+        echo "    $YAML_PYTHON3 $TEMPLATE_DIR/scripts/skill_links.py --workspace $WORKSPACE_DIR"
+    fi
+    printf '%s\n' "$SKILL_LINKS_OUTPUT" | grep -E '^(unlink|CONFLICT|REFUSED|skill links|ERROR)' | sed 's/^/  /'
+fi
+
 # === 5. Install roles (autodiscovery via role.yaml) ===
+# Role install.sh scripts pick their own scheduler: launchd on macOS,
+# systemd --user or cron on Linux (WSL2 included, #454). Issue #1441: this
+# step used to require launchctl, so Linux installs silently got no roles.
+setup_roles_supported() {
+    [ "$(uname -s)" = "Linux" ] || command -v launchctl >/dev/null 2>&1
+}
+
+# The install mode outlives this run: update.sh must not schedule what --core left out (WP-529
+# Ф270, RT5-2 of the rc.5 red team: the first update installed the extractor feeders). Kept in
+# the workspace root, not .iwe-runtime/, which every update rebuilds.
+if $CORE_ONLY; then
+    printf 'core\n' > "$WORKSPACE_DIR/.iwe-install-mode"
+else
+    printf 'full\n' > "$WORKSPACE_DIR/.iwe-install-mode"
+fi
+
 if $CORE_ONLY; then
     echo "[5/6] Автоматизация... пропущена (core mode)"
-elif ! command -v launchctl >/dev/null 2>&1; then
-    echo "[5/6] Автоматизация... пропущена (launchd не найден — не macOS)"
-    echo "  Роли используют launchd (macOS). На Linux используйте cron/systemd вручную."
+elif ! setup_roles_supported; then
+    echo "[5/6] Автоматизация... пропущена: нет ни launchd (macOS), ни Linux"
+    echo "  Роли можно поставить вручную: bash $TEMPLATE_DIR/roles/<роль>/install.sh"
     echo "  См. $TEMPLATE_DIR/roles/ROLE-CONTRACT.md"
 else
     echo "[5/6] Installing roles..."
 
-    # Source $WORKSPACE_DIR/.iwe-paths — гарантирует IWE_RUNTIME / IWE_WORKSPACE / IWE_TEMPLATE
-    # в env для role install.sh (тот же паттерн что в update.sh:836).
-    # Без этого install.sh падает в legacy fallback и видит {{плейсхолдеры}}.
+    # Source $WORKSPACE_DIR/.iwe-paths — guarantees IWE_RUNTIME / IWE_WORKSPACE / IWE_TEMPLATE
+    # in the env for role install.sh (same pattern as in update.sh:836).
+    # Without this install.sh falls into the legacy fallback and sees {{placeholders}}.
     [ -f "$WORKSPACE_DIR/.iwe-paths" ] && . "$WORKSPACE_DIR/.iwe-paths"
     # Same isolation policy as step 4f: role install.sh scripts read
     # IWE_RUNTIME/IWE_WORKSPACE from env — pin them to THIS install's targets
@@ -1158,8 +1357,15 @@ else
                     chmod +x "$role_dir/install.sh"
                     runner=$(grep '^runner:' "$role_yaml" | sed 's/runner: *//' | tr -d '"' | tr -d "'")
                     [ -n "$runner" ] && chmod +x "$role_dir/$runner" 2>/dev/null || true
-                    bash "$role_dir/install.sh"
-                    echo "  ✓ $role_name installed"
+                    # A host without a scheduler (no systemd user bus, no
+                    # crontab — containers, minimal WSL2) fails one role, not
+                    # the whole setup (#1441).
+                    if bash "$role_dir/install.sh"; then
+                        echo "  ✓ $role_name installed"
+                    else
+                        echo "  ⚠ $role_name не установлена (нет планировщика?) — повторите позже: bash $role_dir/install.sh"
+                        MANUAL_ROLES+=("  - $role_name: bash $role_dir/install.sh")
+                    fi
                 fi
             else
                 echo "  WARN: $role_name/install.sh not found, skipping."
@@ -1183,7 +1389,7 @@ echo "[6/6] Setting up $GOVERNANCE_REPO..."
 MY_STRATEGY_DIR="$WORKSPACE_DIR/$GOVERNANCE_REPO"
 STRATEGY_TEMPLATE="$TEMPLATE_DIR/seed/strategy"
 
-# WP-560 Ф5-Phase-1: the browser path (create_personal_data_space via
+# WP-560 Phase 5-Phase-1: the browser path (create_personal_data_space via
 # github-integration-service, family-catalog.ts) creates the same governance
 # repository under the same canonical name, independently of this script. A user
 # who started in the browser and then installs VS Code used to hit
@@ -1192,7 +1398,7 @@ STRATEGY_TEMPLATE="$TEMPLATE_DIR/seed/strategy"
 # proving it is ours (owner = GITHUB_USER) and shaped like a governance repo
 # (seed markers). Anything else aborts loudly; nothing is ever pushed over it.
 # GOVERNANCE_MARKERS itself is loaded from the shared contract earlier in this
-# script (WP-560 Ф5-Phase-2) — not redefined here.
+# script (WP-560 Phase 5-Phase-2) — not redefined here.
 
 # issue #807: `-b`/`--initial-branch` on `git init` requires git >= 2.28
 # (Jul 2020) — still missing on some LTS distros (e.g. Ubuntu 18.04 ships
@@ -1227,7 +1433,7 @@ create_governance_github_repo() {
         GOVERNANCE_REPO_PUSH_FAILED=true
         return 0
     fi
-    local create_err
+    local create_err ls_remote_rc
     create_err=$(mktemp)
     if gh repo create "$GITHUB_USER/$GOVERNANCE_REPO" --private --source=. --push 2>"$create_err"; then
         rm -f "$create_err"
@@ -1239,7 +1445,19 @@ create_governance_github_repo() {
         # itself (network blip mid-command), which also satisfies
         # remote_governance_repo_exists(). Check the branch actually has a
         # ref on the remote before calling this "already exists — skip".
-        if timeout 10 git ls-remote --exit-code --heads "https://github.com/$GITHUB_USER/$GOVERNANCE_REPO.git" main >/dev/null 2>&1; then
+        # timeout(1) is GNU/Homebrew-only — absent on stock macOS (issue
+        # #1108). This whole branch only runs after `gh repo create --push`
+        # already failed mid-command (rare), so a single call site without a
+        # perl-polyfill copy: best-effort with timeout(1) when it exists,
+        # unwrapped (no hard deadline) when it doesn't, rather than a hard
+        # "command not found" failure either way.
+        ls_remote_rc=0
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 10 git ls-remote --exit-code --heads "https://github.com/$GITHUB_USER/$GOVERNANCE_REPO.git" main >/dev/null 2>&1 || ls_remote_rc=$?
+        else
+            git ls-remote --exit-code --heads "https://github.com/$GITHUB_USER/$GOVERNANCE_REPO.git" main >/dev/null 2>&1 || ls_remote_rc=$?
+        fi
+        if [ "$ls_remote_rc" -eq 0 ]; then
             echo "  GitHub repo $GOVERNANCE_REPO already exists — skipping creation."
             rm -f "$create_err"
             return 0
@@ -1412,7 +1630,7 @@ else
         fi
     }
 
-    # Declarative list instead of 3 hardcoded calls (WP-526 Ф6). PD-*/MC-*
+    # Declarative list instead of 3 hardcoded calls (WP-526 Phase 6). PD-*/MC-*
     # repo families are NOT added here — they are created on-demand by
     # WP-527, not at install time (see hint printed at the end of setup).
     BOOTSTRAP_REPOS=(
@@ -1428,7 +1646,7 @@ fi
 # === 8. Enable Knowledge Extractor feeders (WP-5) ===
 # Onboarding gap found live 03.09: setup.sh never called this script, so a
 # fresh install never got git-diff-feed/inbox-check running at all -- the
-# whole automated capture-to-Pack pipeline (Ф46-Ф52) silently never started
+# whole automated capture-to-Pack pipeline (Phase 46-Phase 52) silently never started
 # for a new user, with nothing in setup's own output to say so.
 echo "[8/8] Enabling Knowledge Extractor feeders..."
 if $CORE_ONLY; then
@@ -1463,6 +1681,17 @@ else
     fi
 fi
 
+# === 8c. Capabilities of this installation (WP-7 F267 stage 1) ===
+# Records what the machine has (programs, gateway, backup target) as small state files
+# that scripts and the audit read. Best effort: a failure here never stops the install.
+if $DRY_RUN || $CORE_ONLY; then
+    :
+elif [ -f "$TEMPLATE_DIR/scripts/iwe-capabilities.sh" ]; then
+    echo "[8c] Определение возможностей установки..."
+    bash "$TEMPLATE_DIR/scripts/iwe-capabilities.sh" probe --announce \
+        || echo "  ⚠ iwe-capabilities.sh не записал состояние (не критично). Повторить: bash $TEMPLATE_DIR/scripts/iwe-capabilities.sh probe"
+fi
+
 # === Done ===
 echo ""
 if $DRY_RUN; then
@@ -1489,7 +1718,7 @@ else
     echo ""
     echo "Verify installation:"
     echo "  ✓ CLAUDE.md:   $WORKSPACE_DIR/CLAUDE.md"
-    echo "  ✓ Memory:      $CLAUDE_MEMORY_DIR/ ($(ls "$CLAUDE_MEMORY_DIR"/*.md 2>/dev/null | wc -l | tr -d ' ') files)"
+    echo "  ✓ Memory:      $CLAUDE_MEMORY_DIR/ ($(find "$CLAUDE_MEMORY_DIR" -type f -name "*.md" 2>/dev/null | wc -l | tr -d ' ') files)"
     echo "  ✓ Symlink:     $WORKSPACE_DIR/memory → $CLAUDE_MEMORY_DIR"
     echo "  ✓ $GOVERNANCE_REPO: $MY_STRATEGY_DIR/"
     echo "  ✓ Template:    $TEMPLATE_DIR/"
@@ -1520,14 +1749,19 @@ else
     echo "  создаются по запросу, не при установке — см. README.md § «5 семей репозиториев»"
     echo ""
 
-    # === Post-install validation (WP-265 Ф8) ===
-    # Не запускаем автоматически — это interactive prompt. Skip в --core (нет gh/claude).
+    # === Post-install validation (WP-265 Phase 8) ===
+    # Do not run automatically — this is an interactive prompt. Skip in --core (no gh/claude).
     if ! $CORE_ONLY; then
         echo "Финальная проверка инсталляции (рекомендуется):"
         echo "  validate-режим setup.sh проверит: env-конфиг, обязательные файлы,"
         echo "  extensions, доступность MCP, структурные инварианты."
         echo ""
-        read -p "Запустить проверку сейчас? (y/n) " -n 1 -r || true
+        # #1010 F11: no question without a person to answer it (SETUP_CI or no terminal on stdin):
+        # `read` on an open stdin with no TTY waits forever.
+        REPLY=""
+        if [ -z "${SETUP_CI:-}" ] && [ -t 0 ]; then
+            read -p "Запустить проверку сейчас? (y/n) " -n 1 -r || true
+        fi
         echo ""
         if [[ ${REPLY:-} =~ ^[Yy]$ ]]; then
             echo ""
@@ -1542,8 +1776,8 @@ else
     if [ "${_MCP_AUTH_INCOMPLETE:-false}" = "true" ]; then
         echo ""
         echo "════════════════════════════════════════════════════════════════"
-        echo "  ⚠ SETUP INCOMPLETE: T3/T4 MCP-аутентификация не настроена."
-        echo "  Выполните шаги в секции [4c] выше и повторите: bash setup.sh"
+        echo "  ⚠ SETUP INCOMPLETE: .mcp.json не записан (причина выше, в секции [4c])."
+        echo "  Исправьте причину и повторите: bash setup.sh"
         echo "════════════════════════════════════════════════════════════════"
         exit 1
     fi

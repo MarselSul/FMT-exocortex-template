@@ -1,31 +1,31 @@
 #!/bin/bash
-# build-runtime.sh — Generated runtime architecture (WP-273 Этап 2 Ф18)
+# build-runtime.sh — Generated runtime architecture (WP-273 Stage 2 Phase 18)
 #
 # Idempotent rebuild $WORKSPACE_DIR/.iwe-runtime/ from FMT-exocortex-template + .exocortex.env.
-# Аналог Nix derivation: одни и те же входы → identical output.
+# Analogous to a Nix derivation: the same inputs → identical output.
 #
-# Source-of-truth: настоящий FMT (immutable, regenerable).
-# Output: $WORKSPACE_DIR/.iwe-runtime/ (regenerable, не в git).
-# Trigger: setup.sh, update.sh, ручной запуск.
+# Source-of-truth: the real FMT (immutable, regenerable).
+# Output: $WORKSPACE_DIR/.iwe-runtime/ (regenerable, not in git).
+# Trigger: setup.sh, update.sh, manual run.
 #
 # Usage:
 #   bash build-runtime.sh                   # rebuild + write
-#   bash build-runtime.sh --dry-run         # показать что будет создано, без записи
-#   bash build-runtime.sh --diff            # diff между текущим runtime и тем, что был бы создан
-#   bash build-runtime.sh --workspace PATH  # явно указать workspace (default: parent of FMT)
-#   bash build-runtime.sh --env-file PATH   # явно указать .exocortex.env
-#   bash build-runtime.sh --quiet           # минимальный вывод (для setup/update.sh)
+#   bash build-runtime.sh --dry-run         # show what would be created, without writing
+#   bash build-runtime.sh --diff            # diff between the current runtime and what would be created
+#   bash build-runtime.sh --workspace PATH  # specify the workspace explicitly (default: parent of FMT)
+#   bash build-runtime.sh --env-file PATH   # specify .exocortex.env explicitly
+#   bash build-runtime.sh --quiet           # minimal output (for setup/update.sh)
 #
 # Exit codes:
-#   0 — успех (или dry-run/diff без блокеров)
-#   1 — некорректные аргументы
-#   2 — отсутствует .exocortex.env
-#   3 — overlay-реестр не найден
-#   4 — отсутствуют source-файлы из реестра
-#   5 — drift detected (только в --diff режиме при найденных расхождениях)
-#   7 — отсутствует обязательное значение runtime-конфигурации
+#   0 — success (or dry-run/diff without blockers)
+#   1 — invalid arguments
+#   2 — .exocortex.env is missing
+#   3 — overlay registry not found
+#   4 — source files from the registry are missing
+#   5 — drift detected (only in --diff mode when discrepancies are found)
+#   7 — a required runtime configuration value is missing
 #
-# WP-273 Этап 2 Ф18. ArchGate v2 → F (Generated runtime).
+# WP-273 Stage 2 Phase 18. ArchGate v2 → F (Generated runtime).
 
 set -eu
 
@@ -115,7 +115,7 @@ WORKSPACE_DIR="${WORKSPACE_DIR:-$DEFAULT_WORKSPACE}"
 WORKSPACE_DIR="${WORKSPACE_DIR/#\~/$HOME}"
 
 if [ -z "$ENV_FILE" ]; then
-    # Поиск .exocortex.env: workspace → template (для миграции с старой раскладки)
+    # Looking for .exocortex.env: workspace → template (for migration from the old layout)
     if [ -f "$WORKSPACE_DIR/.exocortex.env" ]; then
         ENV_FILE="$WORKSPACE_DIR/.exocortex.env"
     elif [ -f "$TEMPLATE_DIR/.exocortex.env" ]; then
@@ -140,6 +140,29 @@ fi
 
 RUNTIME_DIR="$WORKSPACE_DIR/.iwe-runtime"
 
+# === Author installation: files whose source is the root (WP-529 F276 item 8) ===
+# In the author's installation the root is the source of .claude/sync-manifest.yaml
+# and of every path in .github/author-sourced-paths.txt; the template only carries
+# a delivered copy. On 17.11.2026 a rebuild copied the template's
+# .claude/sync-manifest.yaml over the root's (on two of the author's machines) and stopped the
+# root's own update. Such a file is left as it is and shown by --diff.
+# The author installation is recognised by the same rule as update.sh
+# is_author_mode(): params.yaml in the workspace declares author_mode: true.
+AUTHOR_SOURCED_LIST="$TEMPLATE_DIR/.github/author-sourced-paths.txt"
+is_author_mode() {
+    [ -f "$WORKSPACE_DIR/params.yaml" ] || return 1
+    grep -qE '^author_mode:[[:space:]]*true' "$WORKSPACE_DIR/params.yaml"
+}
+is_author_sourced() {
+    [ "$1" = ".claude/sync-manifest.yaml" ] && return 0
+    [ -f "$AUTHOR_SOURCED_LIST" ] || return 1
+    grep -qxF -- "$1" "$AUTHOR_SOURCED_LIST"
+}
+# author_keeps REL — the workspace copy exists and the author's root owns it.
+author_keeps() {
+    [ -f "$WORKSPACE_DIR/$1" ] && is_author_mode && is_author_sourced "$1"
+}
+
 if ! $QUIET; then
     echo "=== build-runtime ==="
     echo "  Template: $TEMPLATE_DIR"
@@ -152,18 +175,18 @@ if ! $QUIET; then
 fi
 
 # === Load .exocortex.env ===
-# Safe parse: только KEY=VALUE, никакого eval/source.
-# Bash 3.2-compatible: используем функцию env_get вместо associative array.
-# issue #319: значения в .exocortex.env конвенционально в кавычках
-# (WORKSPACE_DIR="/home/iwe/IWE") — без strip кавычки попадали буквально в
-# каждую substituted-подстановку. Снимаем только ПАРНЫЕ внешние кавычки
-# (один и тот же символ в начале и в конце), внутренние не трогаем.
+# Safe parse: only KEY=VALUE, no eval/source.
+# Bash 3.2-compatible: we use the env_get function instead of an associative array.
+# issue #319: values in .exocortex.env are conventionally quoted
+# (WORKSPACE_DIR="/home/iwe/IWE") — without stripping, the quotes landed literally in
+# every substituted substitution. We strip only PAIRED outer quotes
+# (the same character at the start and at the end), we do not touch the inner ones.
 env_get() {
     local raw
     raw=$(grep "^$1=" "$ENV_FILE" 2>/dev/null | head -1 | cut -d'=' -f2-)
-    # launchd не передаёт USER/LOGNAME в job, но build выполняется в
-    # интерактивной системе, где Unix login доступен надёжно. Явное значение
-    # из env-файла сохраняет приоритет для нестандартных установок.
+    # launchd does not pass USER/LOGNAME into the job, but build runs in
+    # an interactive system where the Unix login is reliably available. An explicit value
+    # from the env file keeps priority for non-standard installations.
     if [ -z "$raw" ] && [ "$1" = "USER_NAME" ]; then
         raw=$(id -un 2>/dev/null || true)
     fi
@@ -174,9 +197,9 @@ env_get() {
     printf '%s' "$raw"
 }
 
-# === Parse overlay-реестр ===
-# Минимальный YAML-парсер: читает списки substituted/copied_to_workspace.
-# Ожидаемый формат: ключ в начале строки + двоеточие, далее `  - path` для каждого файла.
+# === Parse overlay registry ===
+# Minimal YAML parser: reads the substituted/copied_to_workspace lists.
+# Expected format: a key at the start of the line + colon, then `  - path` for each file.
 parse_list() {
     local section="$1"
     awk -v sect="$section" '
@@ -336,6 +359,14 @@ done
 
 # === Diff mode ===
 if $DIFF_MODE; then
+    # Author-sourced workspace files are never written by a rebuild, so their
+    # difference from the template is shown here and is not counted as drift.
+    for f in "${COPIED_FILES[@]}"; do
+        if author_keeps "$f" && ! cmp -s "$WORKSPACE_DIR/$f" "$BUILD_DIR/workspace/$f"; then
+            echo "[diff] AUTHOR-KEPT: $f — источник в корне (author_mode), пересборка его не перезаписывает; отличие от шаблона:"
+            diff -u "$WORKSPACE_DIR/$f" "$BUILD_DIR/workspace/$f" 2>/dev/null | head -20 | sed 's/^/  /'
+        fi
+    done
     if [ ! -d "$RUNTIME_DIR" ]; then
         echo "[diff] $RUNTIME_DIR не существует — будет создан с нуля."
         echo "  Substituted: ${#SUBSTITUTED_FILES[@]} файлов"
@@ -385,13 +416,13 @@ if $DRY_RUN; then
 fi
 
 # === Atomic swap: replace runtime + copy workspace files ===
-# WP-273 0.29.4 R6.3 fix: flock на $WORKSPACE_DIR/.iwe-runtime.lock — предотвращает
-# race window между двумя одновременными build-runtime ИЛИ build-runtime + scheduler.
-# scheduler.sh тоже берёт shared lock на этот файл перед чтением runner-путей.
+# WP-273 0.29.4 R6.3 fix: flock on $WORKSPACE_DIR/.iwe-runtime.lock — prevents the
+# race window between two simultaneous build-runtime runs OR build-runtime + scheduler.
+# scheduler.sh also takes a shared lock on this file before reading runner paths.
 mkdir -p "$WORKSPACE_DIR"
 LOCK_FILE="${WORKSPACE_DIR}/.iwe-runtime.lock"
 
-# Используем flock если доступен (Linux всегда; macOS — через util-linux brew, optional)
+# We use flock if available (always on Linux; on macOS via util-linux brew, optional)
 if command -v flock >/dev/null 2>&1; then
     exec 9>"$LOCK_FILE"
     if ! flock -x -w 30 9; then
@@ -400,7 +431,7 @@ if command -v flock >/dev/null 2>&1; then
     fi
 fi
 
-# 1. Replace .iwe-runtime/ atomically (под lock'ом — никто не читает в этот момент)
+# 1. Replace .iwe-runtime/ atomically (under the lock — nobody reads at this moment)
 RUNTIME_OLD="${RUNTIME_DIR}.old.$$"
 if [ -d "$RUNTIME_DIR" ]; then
     mv "$RUNTIME_DIR" "$RUNTIME_OLD"
@@ -441,7 +472,7 @@ if [ -d "$RUNTIME_OLD" ]; then
     fi
 fi
 
-# bug-2026-09-17-tsekh1-recovery-backups-abort (продолжение): leftovers from
+# bug-2026-09-17-tsekh1-recovery-backups-abort (continuation): leftovers from
 # a PAST crashed run (different pid, e.g. `.iwe-runtime.old.4079200` sitting
 # next to `.iwe-runtime.old.$$` right now) are not this run's responsibility
 # to delete blindly — a directory named "recovery-backups" is presumably
@@ -455,19 +486,19 @@ for candidate in "${RUNTIME_DIR}".old.*; do
     [ "$candidate" = "$RUNTIME_OLD" ] && continue
     STALE_OLD_DIRS="${STALE_OLD_DIRS}${STALE_OLD_DIRS:+, }$candidate"
 done
-# НЕ гейтить $QUIET (в отличие от обычных info-сообщений в этом скрипте):
-# update.sh — единственный регулярный маршрут вызова build-runtime.sh — зовёт
-# его именно с --quiet (issue найден cold-review той же сессии), а это
-# предупреждение существует ровно для того, чтобы не потонуть молча в этом
-# самом вызове.
+# Do NOT gate on $QUIET (unlike the ordinary info messages in this script):
+# update.sh — the only regular route that calls build-runtime.sh — calls
+# it exactly with --quiet (the issue was found by the cold review of the same session), and this
+# warning exists precisely so as not to be silently drowned in that
+# very call.
 if [ -n "$STALE_OLD_DIRS" ]; then
     echo "  ⚠ найдены зависшие каталоги от прошлых прерванных пересборок: $STALE_OLD_DIRS"
     echo "    проверьте содержимое и удалите вручную (может требоваться sudo), если оно больше не нужно"
 fi
 
-# Lock освобождается автоматически при exit (FD 9 закрывается)
+# The lock is released automatically on exit (FD 9 is closed)
 
-# 2. Copy workspace files (НЕ atomic — это не критично, файлы независимы)
+# 2. Copy workspace files (NOT atomic — this is not critical, the files are independent)
 COPIED_COUNT=0
 for f in "${COPIED_FILES[@]}"; do
     src="$BUILD_DIR/workspace/$f"
@@ -477,6 +508,10 @@ for f in "${COPIED_FILES[@]}"; do
         : # skip — protected file already exists, seed-on-first-install only (issue #327)
     elif [ -f "$dst" ] && cmp -s "$src" "$dst"; then
         : # skip — identical
+    elif author_keeps "$f"; then
+        # Not gated on $QUIET: update.sh calls this script with --quiet, and the
+        # 17.11 overwrite went unnoticed exactly because nothing was printed.
+        echo "  ⚠ $f — author_mode: источник в корне, копия шаблона не записана. Сверь: bash $0 --workspace \"$WORKSPACE_DIR\" --diff"
     else
         # issue #348: seeding a protected user file used to be silent, so a workspace
         # that had lost its params.yaml (layout migration, interrupted setup) got the

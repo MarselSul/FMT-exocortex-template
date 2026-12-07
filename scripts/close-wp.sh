@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # routing: helper  skill=wp-close  called-by=agent
-# Закрытие РП: зачёркивает строку в REGISTRY, дописывает ## Закрытие в archive/wp-contexts/
+# WP closure: strikes through the row in REGISTRY, appends ## Closure to archive/wp-contexts/
 # see DP.SC.159, DP.ROLE.037
 #
-# Использование:
+# Usage:
 #   bash close-wp.sh --wp 374 --summary "Итог: AR.3+AR.4 готовы, 39 тестов PASS"
 #   bash close-wp.sh --wp 374 --summary "..." --reason "Завершены все фазы"
 #
-# Совместимость: bash 3.2+ (macOS), bash 4+ (Linux)
+# Compatibility: bash 3.2+ (macOS), bash 4+ (Linux)
 
 set -uo pipefail
 
@@ -27,7 +27,7 @@ _WPN_OPTIONAL=""
 # IWE_TEMPLATE. <root> is _WPN_ROOT_UP above the file's directory (set by each consumer
 # just above this block: the only per-file difference, checked by test_issue_954_locate.sh).
 # The library is mandatory: not finding it is an installation error, not "WP not found",
-# hence exit 4 and not 1 (memory/protocol-open.md reads exit 1 as "РП не найден").
+# hence exit 4 and not 1 (memory/protocol-open.md reads exit 1 as "WP not found").
 # A consumer that must keep working without the library (session-guard: its hypothesis gate
 # warns and checks the exact card names, it never blocks a session over a missing library)
 # sets _WPN_OPTIONAL=1 next to _WPN_ROOT_UP: WP_NUM_LIB then stays empty and nothing is sourced.
@@ -95,7 +95,66 @@ CELL_RE=$(wp_num_registry_cell_regex "$WP_NUM")
 
 TODAY=$(date +%Y-%m-%d)
 
-# --- Шаг 1: зачеркнуть строку в REGISTRY ---
+# --- Step 0: resolve the archive slug BEFORE the registry is touched ---
+# issue #1558: the slug used to be read from a fixed position (parts[3], "3rd column").
+# create-wp.sh writes rows by the table HEADER, so a registry whose columns are ordered
+# differently (| # | Название | Статус | P | ...) gave a slug built from the status cell and
+# the closure landed in a stray archive file. The name column is now found by the header
+# of the table that holds the row; a missing column or an empty name is an error raised
+# here, before step 1 strikes the row, so a failed close leaves the registry untouched.
+# Exit codes of the helper: 0 = slug printed, 2 = active row not found (step 1 reports it),
+# 3 = no name column / empty name (abort).
+SLUG=$(python3 - "$REGISTRY" "$CELL_RE" <<'PYEOF2'
+import sys, re
+registry_path, cell_re = sys.argv[1], sys.argv[2]
+NAME_COLUMNS = ("Название", "Name", "Title")
+SEPARATOR = re.compile(r"^\|\s*:?-{3,}")
+
+def cells(line):
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+with open(registry_path, "r", encoding="utf-8") as f:
+    lines = f.readlines()
+
+header = None
+for i, line in enumerate(lines):
+    nxt = lines[i + 1] if i + 1 < len(lines) else ""
+    if line.lstrip().startswith("|") and SEPARATOR.match(nxt.lstrip()):
+        header = cells(line)
+        continue
+    if not line.lstrip().startswith("|"):
+        header = None
+        continue
+    row = re.match(r"^\|\s*(" + cell_re + r")\s*\|", line)
+    if not row or "~~" in row.group(1):
+        continue
+    idx = next((header.index(n) for n in NAME_COLUMNS if header and n in header), None)
+    if idx is None:
+        print("колонка «Название» не найдена в заголовке таблицы реестра", file=sys.stderr)
+        sys.exit(3)
+    row_cells = cells(line)
+    name = row_cells[idx].strip("~").strip("*").strip() if idx < len(row_cells) else ""
+    if not name:
+        print("пустое название РП в колонке «Название»", file=sys.stderr)
+        sys.exit(3)
+    slug = re.sub(r"[^a-zа-яёА-ЯЁ0-9\s-]", "", name.lower())
+    slug = re.sub(r"\s+", "-", slug.strip())[:40].strip("-")
+    print(slug or "context")
+    sys.exit(0)
+sys.exit(2)
+PYEOF2
+)
+SLUG_RC=$?
+if [[ $SLUG_RC -eq 3 ]]; then
+  echo "❌ REGISTRY: не могу определить название WP-${WP_NUM} (см. сообщение выше) — реестр не изменён, закрытие остановлено" >&2
+  exit 1
+fi
+if [[ $SLUG_RC -ne 0 && $SLUG_RC -ne 2 ]]; then
+  echo "❌ REGISTRY: ошибка чтения $REGISTRY (код $SLUG_RC) — реестр не изменён" >&2
+  exit 1
+fi
+
+# --- Step 1: strike through the row in REGISTRY ---
 echo "1/3 Обновляю REGISTRY..."
 
 python3 - "$REGISTRY" "$WP_NUM" "$CELL_RE" <<'PYEOF'
@@ -158,36 +217,15 @@ with open(registry_path, "w", encoding="utf-8") as f:
 print(f"   ✅ REGISTRY: WP-{wp_num} зачёркнут")
 PYEOF
 
-# --- Шаг 2: создать archive/wp-contexts файл ---
-# issue #280: раньше здесь искали существующий stub от create-wp.sh (Шаг 2/6,
-# убран после TIF7) — с ним close-wp.sh дописывал резюме сюда, а git mv из
-# protocol-close.md падал на "destination exists". Stub больше не создаётся —
-# файл в archive/wp-contexts всегда создаётся здесь, заново, при закрытии.
+# --- Step 2: create the archive/wp-contexts file ---
+# issue #280: previously this looked for an existing stub from create-wp.sh (Step 2/6,
+# removed after TIF7) — with it close-wp.sh appended the summary there, and git mv from
+# protocol-close.md failed on "destination exists". The stub is no longer created —
+# the file in archive/wp-contexts is always created here, anew, at closure.
 echo "2/3 Создаю archive/wp-contexts..."
 
 mkdir -p "$ARCHIVE_DIR"
 
-# Определить slug из REGISTRY
-SLUG=$(python3 - "$REGISTRY" "$WP_NUM" "$CELL_RE" <<'PYEOF2'
-import sys, re
-registry_path, wp_num, cell_re = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(registry_path, "r", encoding="utf-8") as f:
-    for line in f:
-        # Ищем строку с этим WP (теперь уже зачёркнутую): ~~9~~, ~~WP-009~~ (#954)
-        row = re.match(r"^\|\s*(" + cell_re + r")\s*\|", line)
-        if row and "~~" in row.group(1):
-            # Извлечь название из колонки имени (3-я колонка)
-            parts = line.split("|")
-            if len(parts) >= 4:
-                name = parts[3].strip().strip("~").strip("*").strip()
-                # Сделать slug
-                slug = re.sub(r"[^a-zа-яёА-ЯЁ0-9\s-]", "", name.lower())
-                slug = re.sub(r"\s+", "-", slug.strip())[:40].strip("-")
-                print(slug or "context")
-                sys.exit(0)
-print("context")
-PYEOF2
-)
 CANONICAL_CONTEXT_FILE="$ARCHIVE_DIR/WP-${WP_ID}-${SLUG}.md"
 # An older context written under another title (or with the number spelled differently,
 # WP-044-old-title.md vs WP-44-old-title.md) is appended to, not shadowed by a second file (#954).
@@ -214,7 +252,7 @@ CTXEOF
   echo "   ✅ Создан новый файл: $(basename "$CONTEXT_FILE")"
 fi
 
-# Определить язык файла (русский если есть кириллица в заголовках)
+# Determine the file language (Russian if there is Cyrillic in the headings)
 LANG_HEADER="## Закрытие"
 if python3 -c "
 import sys
@@ -231,10 +269,10 @@ else
   LANG_HEADER="## Closure"
 fi
 
-# Проверить, есть ли уже секция Закрытие/Closure
+# Check whether a Закрытие/Closure section already exists
 if grep -q "^## Закрытие\|^## Closure" "$CONTEXT_FILE" 2>/dev/null; then
   echo "   ℹ️  Секция '${LANG_HEADER}' уже есть, дописываю..."
-  # Дописать к существующей секции
+  # Append to the existing section
   python3 - "$CONTEXT_FILE" "$TODAY" "$SUMMARY" "$REASON" <<'PYEOF3'
 import sys
 path, today, summary, reason = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -256,7 +294,7 @@ with open(path, "w", encoding="utf-8") as f:
 print("   ✅ Дописано в существующую секцию")
 PYEOF3
 else
-  # Дописать секцию в конец файла
+  # Append a section to the end of the file
   {
     echo ""
     echo "${LANG_HEADER}"
@@ -269,7 +307,7 @@ else
   echo "   ✅ Добавлена секция '${LANG_HEADER}'"
 fi
 
-# --- Шаг 3: обновить статус в inbox/WP-NNN*.md ---
+# --- Step 3: update the status in inbox/WP-NNN*.md ---
 echo "3/3 Обновляю inbox/WP-${WP_ID}..."
 
 # The folder card in either spelling (WP-044/ is canonical, WP-44/ legacy), else a flat legacy

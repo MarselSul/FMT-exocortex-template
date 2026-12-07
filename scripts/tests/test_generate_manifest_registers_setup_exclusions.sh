@@ -12,7 +12,7 @@
 #
 # This test runs the REAL generate-manifest.sh + check-manifest-coverage.py
 # against a scratch clone of this repo (same harness pattern as
-# setup/test-update-issue-226.sh) — generate-manifest.sh has no --output
+# scripts/tests/test-update-issue-226.sh) — generate-manifest.sh has no --output
 # flag, it always writes $SCRIPT_DIR/update-manifest.json, so the whole
 # repo is cloned rather than pointed at the live manifest.
 set -uo pipefail
@@ -31,7 +31,7 @@ trap cleanup EXIT INT TERM
 # .git entirely and silently produces an empty manifest (0 files) instead
 # of failing loud, which would have made every setup/ file look "uncovered"
 # for the wrong reason. `git clone --local` gives a real repo at HEAD.
-git clone --local --quiet "$ROOT" "$SCRATCH" \
+git clone --local --no-hardlinks --quiet "$ROOT" "$SCRATCH" \
     || { fail "git clone of $ROOT failed"; exit 1; }
 # A local clone contains committed HEAD only. Overlay the generator under test
 # so the check observes the current working-tree implementation before commit.

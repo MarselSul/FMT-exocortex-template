@@ -16,6 +16,11 @@ triggers:
     - "L3"
     - "авторское"
     - "шаблон FMT"
+routing:
+  executor: sonnet
+  deterministic: false
+audience: author
+runs_on: [claude, kimi, codex]
 ---
 
 # /author-mode — Авторский режим IWE
@@ -51,19 +56,20 @@ triggers:
 ### Extensions Gate (БЛОКИРУЮЩЕЕ)
 
 **Для пользователей:** кастомизация протоколов/скиллов → ТОЛЬКО в `extensions/*.md`.  
-Прямое редактирование `.claude/skills/` или `memory/protocol-*.md` = ошибка.
+Прямое редактирование `.claude/skills/` или `memory/protocol-*.md` = ошибка.  
+**Только плоские файлы верхнего уровня, без подкаталогов** — подкаталоги в `extensions/` не зеркалируются в exocortex-бэкап и не восстанавливаются при переезде на другое устройство (issue #1310).
 
 **Архитектурное обоснование:** платформенные файлы (L1) и пользовательские расширения (L3) — разные слои. Смешение слоёв = хрупкость при обновлении.  
 Разделение: платформенное → `FMT-exocortex-template` → `update.sh`. Пользовательское → `extensions/` + `params.yaml`.
 
 **Автор (author_mode: true):** прямое редактирование L1 РАЗРЕШЕНО.  
-Delivery в FMT: `bash $IWE_SCRIPTS/{script|hook|skill}-promote.sh <файл> [--dry-run]`  
-CLAUDE.md: `bash $IWE_SCRIPTS/template-sync.sh` (sync / `--dry-run` / `--check`)
+Delivery в FMT: `bash ${IWE_SCRIPTS:-$HOME/IWE/scripts}/{script|hook|skill}-promote.sh <файл> [--dry-run]`
+CLAUDE.md: `bash ${IWE_SCRIPTS:-$HOME/IWE/scripts}/template-sync.sh` (sync / `--dry-run` / `--check`)
 
 ### Именование (плейсхолдеры)
 
 - `{{GOVERNANCE_REPO}}` — личный governance-хаб
-- `$HOME/IWE/` — рабочая директория
+- `${IWE_WORKSPACE:-$HOME/IWE}/` — рабочая директория
 
 ### Блокирующие (авторские)
 

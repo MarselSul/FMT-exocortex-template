@@ -16,6 +16,11 @@ triggers:
     - "integration gate"
     - "IntegrationGate"
 related: [archgate]
+routing:
+  executor: sonnet
+  deterministic: false
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # /integration-gate — IntegrationGate
@@ -25,7 +30,9 @@ related: [archgate]
 
 ## Чеклист (4 шага — строго по порядку)
 
-> Пропуск фазы → зафиксировать как инцидент: `DS-ecosystem-development/.../C2.3.Operations/Incidents/`
+**Формат ответа:** покажи четыре шага под отдельными заголовками в их порядке (1. Обещание / Service Clause, 2. Сценарии использования / Use Cases, 3. Роль / Role, 4. Реализация / Implementation) с результатом каждого; шаг, которому не хватает данных, назови с причиной, а зависимые от него — «не выполнен: ожидает шага N». Показ заголовка не означает выполнения шага. Если применимо исключение — назови его вместо чеклиста.
+
+> Пропуск фазы → зафиксировать как инцидент: `C2.3.Operations/Incidents/` своего ecosystem-development репозитория (если есть) или `incidents/` governance-репо
 
 1. **Обещание (Service Clause).** Какое обещание инструмент даёт потребителю?  
    Создать/обновить `DP.SC.NNN` в `PACK-digital-platform/.../08-service-clauses/`.  

@@ -15,12 +15,12 @@
 |------------|---------------------|
 | 1 commits today | шаг 1 — цикл `git log` по репо |
 | 2 dirty repos | шаг 10b — `check-dirty-repos.sh` |
-| 3 open-sessions.log | шаг 2d — чтение лога |
+| 3 open-sessions.log | шаг 2d — строки открытий за сегодня (журнал накопительный, не правится) |
 | 4 memory drift hits | шаг 4б — grep |
 | 5 index health | шаг 4в — запуск `check-index-health.py` |
 | 6 lesson/memory stats | шаг 4 — скан |
 | 7 WakaTime | шаг 6 |
-| 8 peer sessions today | шаг 6 prerequisite (`sessions/00-index.md`) |
+| 8 peer sessions today | шаг 6 prerequisite (`00-index.md` в корне записей сессий) |
 | 9 DayPlans в current/ | шаг 3 — lookup |
 | 10 done WP contexts в inbox/ | шаг 3 — lookup |
 | 11 WeekReport presence | шаг 2f — precondition |
@@ -79,9 +79,9 @@ fi
 ## Шаг 1: Сбор данных
 
 ```bash
-for repo in $(ls $HOME/IWE/); do
-  if [ -d $HOME/IWE/$repo/.git ]; then
-    commits=$(git -C $HOME/IWE/$repo log --since="today 00:00" --oneline --no-merges 2>/dev/null \
+for repo in $(ls ${IWE_WORKSPACE:-$HOME/IWE}/); do
+  if [ -d ${IWE_WORKSPACE:-$HOME/IWE}/$repo/.git ]; then
+    commits=$(git -C ${IWE_WORKSPACE:-$HOME/IWE}/$repo log --since="today 00:00" --oneline --no-merges 2>/dev/null \
       | grep -vE "^(docs|chore|ci|style|perf|test)(\\(|:| )" \
       | grep -vE "memory/|\.claude/rules/|template-sync|backup|reindex" \
       || true)
@@ -125,7 +125,7 @@ grep -nE "→ ждёт|ждёт|dep:|блокер|blocked:|остановлен|
 ## Шаг 4в: Index Health Check — алгоритм
 
 > Ловит раздутие индекс-файлов (MEMORY.md, WP-REGISTRY.md, MAPSTRATEGIC.md, *-registry.md, *-index.md, *-catalog.md).
-> Правило: [feedback_memory_index_discipline.md](../../../memory/feedback_memory_index_discipline.md)
+> Правило: индекс = только hook-строка + ссылка на source-of-truth, не дамп контента (см. алгоритм ниже).
 
 ```bash
 T="${IWE_TEMPLATE:-$HOME/IWE/FMT-exocortex-template}"
@@ -146,13 +146,12 @@ PY3="$(bash "$T/.claude/lib/find-python3.sh")" && "$PY3" "$T/.claude/scripts/che
 ## Шаг 6: Мультипликатор IWE — алгоритм
 
 1. **WakaTime** — физическое время за день:
-   - **Дата закрытия ≠ календарная дата вызова** (например, `/day-close` вызван после полуночи для вчерашнего дня) → `--today` НЕ пробовать вообще, сразу Neon-fallback с явной датой в SQL (issue #732: `--today` у `wakatime-cli` возвращает данные за день ВЫЗОВА, не за закрываемый день, и при последней проверке 15.07 флага «дать данные за конкретную дату» у CLI не было — тот же класс бага, что уже чинили для Day Open, WP-299 Ф4 п.3).
-   - Дата закрытия = календарная дата вызова → CLI: `~/.wakatime/wakatime-cli --today`
+   - Сводка WakaTime за дату закрытия: `T="${IWE_TEMPLATE:-$HOME/IWE/FMT-exocortex-template}"; "$(bash "$T/scripts/lib/find-python3.sh" --stdlib-only)" "$T/scripts/wakatime-day-total.py" YYYY-MM-DD` → секунды (код 0) или причина в скобках (код 3). Работает и после полуночи для вчерашнего дня. `wakatime-cli --today` не использовать: отвечает только за день вызова (issue #732), без категории AI Coding (issue #859) и на части установок пустой строкой (issue #1414).
    - Fallback Neon: `SELECT payload->>'human_readable', payload->>'total_seconds' FROM learning.public.domain_event WHERE event_type='coding_time' AND account_id='{DT_USER_ID}' AND external_id='wakatime:{DT_USER_ID}:{YYYY-MM-DD}'`
    - Если Neon тоже пуст → пометить «pending Neon», пересчитать при следующей сессии
 
 2. **Бюджет закрыт — считать ПО ФАКТУ (БЛОКИРУЮЩЕЕ):**
-   - **Шаг 2.0 (prerequisite):** открыть `<governance-repo>/sessions/00-index.md`, отфильтровать строки за сегодня (`grep "$(date +%Y-%m-%d)"`), составить полный список peer-сессий с числом ходов. Без этого расчёт занижен ×2.
+   - **Шаг 2.0 (prerequisite):** открыть `00-index.md` в корне записей сессий (корень записей сессий: `MC-sessions` в папке IWE, если он есть, иначе `<governance-repo>/sessions/` (то же правило, что у `iwe_sessions_dir` в `scripts/lib/common.sh`)), отфильтровать строки за сегодня (`grep "$(date +%Y-%m-%d)"`), составить полный список peer-сессий с числом ходов. Без этого расчёт занижен ×2.
    - done → полный бюджет (или пропорционально фазам для зонтичных)
    - partial → % выполнения × бюджет; если сверхплановая работа в плановом РП — засчитывать ФАКТ
    - not started → 0h
@@ -223,7 +222,7 @@ TODAY=$(date +%Y-%m-%d)
 # пробел ("DayPlan YYYY-MM-DD.md"), поэтому xargs получал два несуществующих
 # токена и постусловие молча падало в FAIL независимо от реального содержимого
 # файла. Прямая проверка через переменную в кавычках не расщепляет путь.
-F="$HOME/IWE/${IWE_GOVERNANCE_REPO:-DS-strategy}/archive/day-plans/DayPlan ${TODAY}.md"
+F="${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}/archive/day-plans/DayPlan ${TODAY}.md"
 if grep -q "Итоги дня" "$F" 2>/dev/null && grep -q "${TODAY}" "$F" 2>/dev/null; then
   echo "9a OK"
 else
@@ -235,8 +234,8 @@ fi
 ```bash
 TODAY=$(date +%Y-%m-%d)
 DAY_NUM=$(date +%-d)
-( grep -rl "Итоги.*${DAY_NUM}" ~/IWE/${IWE_GOVERNANCE_REPO:-DS-strategy}/current/WeekReport\ W*.md 2>/dev/null \
-  || grep -rl "Итоги.*${DAY_NUM}" ~/IWE/${IWE_GOVERNANCE_REPO:-DS-strategy}/current/WeekPlan\ W*.md 2>/dev/null ) \
+( grep -rl "Итоги.*${DAY_NUM}" ${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}/current/WeekReport\ W*.md 2>/dev/null \
+  || grep -rl "Итоги.*${DAY_NUM}" ${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}/current/WeekPlan\ W*.md 2>/dev/null ) \
   | grep -q . && echo "9b OK" || echo "9b FAIL: итоги не найдены ни в WeekReport, ни в WeekPlan"
 ```
 

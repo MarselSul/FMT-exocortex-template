@@ -1,47 +1,368 @@
 #!/usr/bin/env bash
-# session-guard.sh — единый gate open/close/audit для всех агентов (Claude, Kimi, Hermes)
-# see WP-398 Ф5, AGENTS.md (WP Gate — CRITICAL), protocol-open.md
+# session-guard.sh — unified gate open/close/audit for all agents (Claude, Kimi, Hermes)
+# see WP-398 Phase 5, AGENTS.md (WP Gate — CRITICAL), protocol-open.md
 #
-# Инвариант: любая сессия с изменениями файлов должна пройти open → ORZ → commit → close.
-# Mechanical enforcement: git pre-commit hook проверяет наличие активного семафора.
+# Invariant: any session with file changes must go through open → ORZ → commit → close.
+# Mechanical enforcement: the git pre-commit hook checks for an active semaphore.
 #
-# Команды:
+# Commands:
 #   open --wp WP-N [--task "..."] [--files "a,b"] [--slug "..."] [--agent claude-code|kimi|hermes|grok] [--personality <unassigned|UUID>] [--isolate]
-#   open --housekeeping <reason> [--agent ...]        # фоновая housekeeping-сессия без ORZ
+#   open --housekeeping <reason> [--agent ...]        # background housekeeping session without ORZ
+#   open --housekeeping strategy-session --isolate [--base-sha <sha>]  # isolated governance copy without a WP (#1659)
+#   open-log-path                                      # print the session-open log path (for readers such as dt-collect.sh)
 #   close [--wp WP-N] [--slug "..."] [--agent ...]
-#   close ... --force-no-reflection "<причина>"       # закрыть без ответа на рефлексию —
-#                                                      # только если раннер стоит именно на
-#                                                      # blocked-witness-unavailable И push уже
-#                                                      # подтверждён (all_pushed: true)
-#   close --housekeeping <reason> [--agent ...]       # закрыть housekeeping-сессию
+#   close ... --force-no-reflection "<reason>"       # close without answering the reflection —
+#                                                      # only if the runner is stopped exactly on
+#                                                      # blocked-witness-unavailable AND the push is already
+#                                                      # confirmed (all_pushed: true)
+#   close --housekeeping <reason> [--agent ...]       # close a housekeeping session
+#   close --housekeeping <reason> --only-own-harness  # close it only if this conversation
+#                                                      # (its own CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID) opened it; else exit 3
+#   whoami [--field agent|harness|resolution]       # read-only: caller agent, own conversation id, how it was resolved
 #   audit [--since YYYY-MM-DD] [--cleanup-orphans]
-#   renew [--wp WP-N] [--slug "..."] [--agent ...]    # продлить право на коммит
+#   renew [--wp WP-N] [--slug "..."] [--agent ...]    # extend the right to commit
 #   heartbeat --agent <agent> --session-id <id> --owner-pid <pid>
 #   pre-commit-check
 #   note-file <path> [--agent ...] [--session-id <id>]
-#   lock-hot-file <path> [--agent ...]    # WP-7 SessionGitRaceIsolation: короткий
-#   unlock-hot-file <path>                # mkdir-замок на файл, который часто
-#                                          # коллизирует между параллельными сессиями
-#                                          # (DayPlan, активная карточка РП, hypotheses-log,
-#                                          # MEMORY.md) — не на всё рабочее дерево
-#   freeze-canonical <path> [--force]     # WP-485 Ф14 / WP-520: chflags -R uchg
-#   unfreeze-canonical <path>             # fail-closed: не снимает chflags
-#   request-unfreeze-canonical <path> --reason "..."  # лог запроса + nonce
+#   lock-hot-file <path> [--agent ...]    # WP-7 SessionGitRaceIsolation: a short
+#   unlock-hot-file <path>                # mkdir lock on a file that often
+#                                          # collides between parallel sessions
+#                                          # (DayPlan, the active WP card, hypotheses-log,
+#                                          # MEMORY.md) — not on the whole working tree
+#   freeze-canonical <path> [--force]     # WP-485 Phase 14 / WP-520: chflags -R uchg
+#   unfreeze-canonical <path>             # fail-closed: does not remove chflags
+#   request-unfreeze-canonical <path> --reason "..."  # request log + nonce
 #
-# Аренда (WP-484 Ф49): существование сессии и её право разрешать коммит — разные
-# вещи. Возраст отзывает только право (по умолчанию 4h, `IWE_SESSION_LEASE_SEC`);
-# существование снимает лишь close или доказанная смерть процесса-владельца.
+# Lease (WP-484 Phase 49): a session's existence and its right to allow commits are different
+# things. Age revokes only the right (4h by default, `IWE_SESSION_LEASE_SEC`);
+# existence is removed only by close or proven death of the owner process.
 #
 # Exit codes:
 #   0 — OK
-#   1 — общая ошибка
-#   2 — open без wp
-#   3 — close без предшествующего open
-#   4 — git pre-commit блок (семафор не найден)
-#   5 — ORZ не прошёл валидацию
-#   6 — scope gate block (staged файл вне активных сессий)
+#   1 — general error
+#   2 — open without wp
+#   3 — close without a preceding open
+#   4 — git pre-commit block (semaphore not found)
+#   5 — ORZ failed validation
+#   6 — scope gate block (staged file outside active sessions)
 
 set -euo pipefail
+
+# WP-530 F160: locale- and time-zone-independent owner identity, written as an
+# extra `pid_start_id:` line next to every existing `pid:` line this file
+# writes (scripts/lib/process-identity.sh). Optional and additive only: a
+# template install without the library keeps writing semaphores exactly as
+# before (no pid_start_id line) — this never changes which pid is treated as
+# the owner. Defined here, before the Git Bash degraded path below (_gb_main,
+# reached directly from the MINGW/MSYS branch further down) and before the
+# isolate helpers, because both call it and bash resolves a function call at
+# the time it runs, not at file-parse time (session-guard-top-level-flow
+# lesson: a function defined further down in the file is "command not found"
+# on whichever path reaches its call site first).
+_SG_PROCESS_IDENTITY_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/process-identity.sh"
+_owner_pid_start_id() {  # <pid>
+  [ -r "$_SG_PROCESS_IDENTITY_LIB" ] || return 0
+  ( . "$_SG_PROCESS_IDENTITY_LIB" && process_identity "$1" ) 2>/dev/null || true
+}
+
+# Caller identity (WP-592 F7). IWE_AGENT, when set, names the agent. A child
+# agent inherits the parent's variables, IWE_AGENT included (Codex applies its
+# project settings only in a trusted project), so ownership never rests on
+# IWE_AGENT: a caller that sees both conversation ids (one agent started from
+# another) owns no mark, and an id of the other family is never borrowed.
+# Defined before _gb_main, which calls it.
+# resolution: ambiguous (both ids) | explicit (IWE_AGENT, at most one id) |
+# inferred (no IWE_AGENT, one id) | none (no IWE_AGENT, no id).
+_caller_resolution() {
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ -n "${CODEX_THREAD_ID:-}" ]; then echo ambiguous
+  elif [ -n "${IWE_AGENT:-}" ]; then echo explicit
+  elif [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${CODEX_THREAD_ID:-}" ]; then echo inferred
+  else echo none
+  fi
+}
+
+_caller_agent() {  # default agent name for this caller
+  if [ -n "${IWE_AGENT:-}" ]; then echo "$IWE_AGENT"
+  elif [ -n "${CODEX_THREAD_ID:-}" ] && [ -z "${CLAUDE_CODE_SESSION_ID:-}" ]; then echo codex
+  else echo claude-code
+  fi
+}
+
+_agent_family_of() {  # <agent> -> claude | codex | other
+  case "$1" in
+    claude*) echo claude ;;
+    codex*) echo codex ;;
+    *) echo other ;;
+  esac
+}
+
+# Own conversation id of the caller acting as <agent>; prints nothing when the
+# caller has none: ambiguous environment, an agent family without a native id
+# (Kimi, Hermes, Grok), or IWE_AGENT naming another family than <agent>.
+_caller_harness_id() {  # <agent>
+  local family native=""
+  [ "$(_caller_resolution)" != ambiguous ] || return 0
+  family=$(_agent_family_of "$1")
+  if [ -n "${IWE_AGENT:-}" ] && [ "$(_agent_family_of "$IWE_AGENT")" != "$family" ]; then
+    return 0
+  fi
+  case "$family" in
+    claude) native="${CLAUDE_CODE_SESSION_ID:-}" ;;
+    codex) native="${CODEX_THREAD_ID:-}" ;;
+  esac
+  [[ "$native" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$ ]] || return 0
+  printf '%s\n' "$native"
+}
+
+# A record is the caller's own only when both ids are non-empty and equal.
+_caller_owns_record() {  # <file> <agent>
+  local own
+  own=$(_caller_harness_id "$2")
+  [ -n "$own" ] && grep -qxF "harness_session_id: $own" "$1"
+}
+
+# Why an --only-own-harness close is refused, in words for the person.
+_not_own_reason() {  # <agent>
+  if [ -n "$(_caller_harness_id "$1")" ]; then
+    echo "отметку открыл другой разговор"
+  elif [ "$(_caller_resolution)" = ambiguous ]; then
+    echo "этот агент запущен из другого агента (видны оба номера разговора), такой вызов отметками не владеет"
+  else
+    echo "у этого вызова нет своего номера разговора"
+  fi
+}
+
+_print_harness_line() {  # <agent>; one semaphore line on stdout, or nothing
+  local own
+  own=$(_caller_harness_id "$1")
+  [ -z "$own" ] || echo "harness_session_id: $own"
+  [ "$(_caller_resolution)" = ambiguous ] || return 0
+  echo "agent_resolution: ambiguous"
+  echo "session-guard: ВНИМАНИЕ: номер разговора не записан: видны номера и Claude, и Codex, то есть агент запущен изнутри другого агента. Эта сессия не привязана к разговору: свою служебную отметку она не снимет, а коммит из Claude проверка открытой сессии не пропустит. Запустите агента отдельно." >&2
+}
+
+# The transition lock below uses Unix fcntl, directory fsync through Python and
+# /bin/bash re-exec. Git Bash with native Windows Python cannot uphold that
+# contract (issue #1359). Everything except the three commands the nightly
+# loop needs is refused before creating the session directory or touching the
+# canonical repo; those three run in a separate degraded implementation that
+# needs no Python, no fcntl and no fsync, and says so on every call.
+_gb_refuse() { # <command text>
+  echo "session-guard: на Git Bash (Windows) доступен только упрощённый режим: open --housekeeping, close --housekeeping, note-file для служебной сессии. Команде '$1' нужны Unix-замок (fcntl) и сброс каталога на диск (fsync); запустите её в WSL2." >&2
+  exit 1
+}
+
+_GB_LOCK_HELD=""
+_gb_lock_release() {
+  if [ -n "$_GB_LOCK_HELD" ]; then
+    rm -rf "$_GB_LOCK_HELD"
+    _GB_LOCK_HELD=""
+  fi
+}
+
+# mkdir is atomic, so one holder at a time. A held lock is never taken over
+# automatically: a PID alone cannot tell a dead owner from a reused PID or a
+# live child, so the operator removes a stale lock by hand (the message says how).
+_gb_lock_acquire() { # <lock dir>
+  local lock="$1" tries=0 max="${IWE_SG_GITBASH_LOCK_TRIES:-30}"
+  # Handlers first: a signal between mkdir and the trap must not strand the lock.
+  trap '_gb_lock_release' EXIT
+  trap '_gb_lock_release; exit 130' INT TERM
+  until mkdir "$lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge "$max" ]; then
+      echo "session-guard: замок '$lock' занят (владелец: $(cat "$lock/owner" 2>/dev/null || echo неизвестен)). Если уверены, что владелец завершён, удалите каталог вручную: rm -rf '$lock'" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  _GB_LOCK_HELD="$lock"
+  printf 'pid=%s host=%s since=%s\n' "$$" "$(hostname)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$lock/owner"
+}
+
+# A semaphore we may touch: regular file, not a symlink, ours, carrying exactly
+# the expected agent and session id. File mode is not checked: NTFS does not
+# keep Unix mode bits reliably.
+_gb_semaphore_trusted() { # <path> <agent> <session id>
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || return 1
+  [ "$(grep -c '^agent: ' "$1")" = 1 ] && [ "$(grep '^agent: ' "$1")" = "agent: $2" ] || return 1
+  [ "$(grep -c '^session_id: ' "$1")" = 1 ] && [ "$(grep '^session_id: ' "$1")" = "session_id: $3" ] || return 1
+}
+
+# Issue #1419, degraded counterpart of _archive_previous_terminal: move an
+# earlier run's .closed/.stale to a unique name. Weaker than the full version
+# (no inode/mode check, no directory fsync): mv -n refuses to overwrite, and a
+# source still present afterwards means the name was taken — refuse.
+_gb_archive_previous() { # <terminal path> <its .open path>
+  local terminal="$1" open="$2" archive
+  [ -e "$terminal" ] || [ -L "$terminal" ] || return 0
+  [ -f "$terminal" ] && [ ! -L "$terminal" ] && [ -O "$terminal" ] \
+    || { echo "session-guard: прошлый '$terminal' не прошёл проверку; оставлен на месте" >&2; return 1; }
+  [ -e "$open" ] && [ "$terminal" -ef "$open" ] && return 0
+  archive="${terminal}.$(date -u +%Y%m%dT%H%M%SZ).$$.${RANDOM}${RANDOM}"
+  mv -n "$terminal" "$archive"
+  [ ! -e "$terminal" ] && [ -e "$archive" ] \
+    || { echo "session-guard: прошлый '$terminal' не удалось перенести в архив" >&2; return 1; }
+  echo "housekeeping: previous $(basename "$terminal") archived as $(basename "$archive")" >&2
+}
+
+_gb_main() {
+  local cmd="${1:-}" agent="${IWE_AGENT:-}" housekeeping="" slug="" path="" personality="" owner_pid="" only_own_harness=0
+  shift || true
+  case "$cmd" in
+    open|close|note-file) ;;
+    *) _gb_refuse "$cmd" ;;
+  esac
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --agent) agent="${2:-}"; shift 2 || _gb_refuse "$cmd" ;;
+      --housekeeping) housekeeping="${2:-}"; shift 2 || _gb_refuse "$cmd" ;;
+      --slug) slug="${2:-}"; shift 2 || _gb_refuse "$cmd" ;;
+      --personality) personality="${2:-}"; shift 2 || _gb_refuse "$cmd" ;;
+      --owner-pid) owner_pid="${2:-}"; shift 2 || _gb_refuse "$cmd" ;;
+      --only-own-harness) [ "$cmd" = close ] || _gb_refuse "$cmd $1"; only_own_harness=1; shift ;;
+      --*) _gb_refuse "$cmd $1" ;;
+      *) [ -z "$path" ] || _gb_refuse "$cmd"; path="$1"; shift ;;
+    esac
+  done
+  case "$cmd" in
+    open|close) [ -n "$housekeeping" ] && [ -z "$path" ] && [ -z "$slug" ] || _gb_refuse "$cmd" ;;
+    note-file) [ -z "$housekeeping" ] && [ -n "$slug" ] && [ -n "$path" ] || _gb_refuse "$cmd" ;;
+  esac
+
+  local token='^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$'
+  [[ "$agent" =~ $token ]] || { echo "session-guard: небезопасный или пустой --agent '$agent'" >&2; exit 1; }
+  local reason="${housekeeping:-$slug}"
+  [[ "$reason" =~ $token ]] || { echo "session-guard: причина должна быть безопасным slug" >&2; exit 1; }
+  local session_id="housekeeping-$reason"
+  [[ "$session_id" =~ $token ]] || { echo "session-guard: идентификатор слишком длинный" >&2; exit 1; }
+  # Same input checks as the full implementation: both values go into the
+  # semaphore file verbatim, so a newline would forge extra lines.
+  [[ -z "$personality" || "$personality" =~ ^(unassigned|[0-9a-fA-F-]{36})$ ]] \
+    || { echo "session-guard: --personality должен быть 'unassigned' или UUID" >&2; exit 1; }
+  [[ -z "$owner_pid" || "$owner_pid" =~ ^[1-9][0-9]*$ ]] \
+    || { echo "session-guard: --owner-pid должен быть положительным PID" >&2; exit 1; }
+
+  local root="${IWE_ROOT:-$HOME/IWE}" dir file
+  dir="$root/.iwe-runtime/sessions"
+  mkdir -p "$dir"
+  file="$dir/${agent}-housekeeping-${reason}.open"
+  echo "session-guard: упрощённый режим Git Bash (без fcntl и без сброса каталога на диск): взаимное исключение есть, долговечность после сбоя питания не гарантируется; полная защита — в WSL2" >&2
+  _gb_lock_acquire "$dir/.gb-lock-${agent}-${session_id}" || exit 1
+
+  local now epoch created created_epoch age tmp
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  case "$cmd" in
+    open)
+      if [ -e "$file" ]; then
+        created="$(grep '^created_at: ' "$file" | cut -d' ' -f2- || true)"
+        created_epoch=""
+        # GNU date -d "" means today's midnight, so an empty value must not reach it.
+        [ -z "$created" ] || created_epoch="$(date -j -u -f "%Y-%m-%dT%H:%M:%SZ" "$created" +%s 2>/dev/null || date -d "$created" +%s 2>/dev/null || true)"
+        [ -n "$created_epoch" ] || { echo "session-guard: open --housekeeping: возраст семафора '$file' определить нельзя; существующий файл сохранён" >&2; exit 1; }
+        age=$(( $(date +%s) - created_epoch ))
+        if [ "$age" -le 1800 ]; then
+          echo "session-guard: open --housekeeping: уже есть активная housekeeping-сессия '$reason' (возраст ${age}s). Закрой её или дождись TTL 1800s" >&2
+          exit 1
+        fi
+        _gb_archive_previous "${file}.stale" "$file" || exit 1
+        [ ! -e "${file}.stale" ] || { echo "session-guard: open --housekeeping: .stale destination collision; существующий open сохранён" >&2; exit 1; }
+        mv "$file" "${file}.stale"
+        echo "WARNING: housekeeping semaphore '$reason' stale (${age}s), renamed to .stale" >&2
+      fi
+      _gb_archive_previous "${file}.closed" "$file" || exit 1
+      tmp="$(mktemp "$dir/.session-open.XXXXXX")"
+      {
+        echo "---"
+        echo "agent: $agent"
+        echo "personality: $personality"
+        echo "housekeeping: $reason"
+        echo "slug: $reason"
+        echo "session_id: $session_id"
+        echo "created_at: $now"
+        _print_harness_line "$agent"
+        _hk_open_pid="${owner_pid:-${CLAUDE_PID:-$$}}"
+        echo "pid: $_hk_open_pid"
+        _hk_open_pid_start_id=$(_owner_pid_start_id "$_hk_open_pid")
+        [ -n "$_hk_open_pid_start_id" ] && echo "pid_start_id: $_hk_open_pid_start_id"
+        echo "---"
+      } > "$tmp"
+      # No-clobber: the full implementation uses another lock, so under WSL2 and
+      # Git Bash on one disk a semaphore may appear after the check above.
+      mv -n "$tmp" "$file"
+      if [ -e "$tmp" ]; then
+        rm -f "$tmp"
+        echo "session-guard: open --housekeeping: семафор появился параллельно; существующий файл не изменён" >&2
+        exit 1
+      fi
+      echo "Housekeeping OPEN: $file (reason: $reason)"
+      ;;
+    close)
+      [ -f "$file" ] || { echo "session-guard: close --housekeeping: нет активной housekeeping-сессии '$reason' для $agent" >&2; exit 3; }
+      _gb_semaphore_trusted "$file" "$agent" "$session_id" || { echo "session-guard: close --housekeeping: семафор не прошёл проверку подлинности" >&2; exit 1; }
+      # issue #1506: checked under the lock, so a marker swapped in after the caller's check is not closed.
+      if [ "$only_own_harness" = 1 ] && ! _caller_owns_record "$file" "$agent"; then
+        echo "session-guard: close --housekeeping: '$reason': $(_not_own_reason "$agent"); не трогаю" >&2; exit 3
+      fi
+      _gb_archive_previous "${file}.closed" "$file" || exit 1
+      [ ! -e "${file}.closed" ] || { echo "session-guard: close --housekeeping: terminal destination занят; open сохранён" >&2; exit 1; }
+      grep -q '^close_protocol: ' "$file" && { echo "session-guard: close --housekeeping: закрытие уже начато другой реализацией; завершите его там (WSL2)" >&2; exit 1; }
+      { echo "close_protocol: degraded-gitbash-v1"; echo "closed_at: $now"; } >> "$file"
+      mv "$file" "${file}.closed"
+      rm -f "${file}.lease"
+      echo "Housekeeping CLOSE: ${reason} ✅"
+      ;;
+    note-file)
+      [ -f "$file" ] || { echo "session-guard: note-file: нет открытой housekeeping-сессии '$reason' для $agent. Откройте её: session-guard.sh open --housekeeping $reason --agent $agent" >&2; exit 1; }
+      _gb_semaphore_trusted "$file" "$agent" "$session_id" || { echo "session-guard: note-file: семафор не прошёл проверку подлинности" >&2; exit 1; }
+      grep -q '^close_protocol: ' "$file" && { echo "session-guard: note-file: сессия уже начала закрытие" >&2; exit 1; }
+      local parent base prefix rel
+      if [ -d "$path" ]; then parent="$path"; base=""; else parent="$(dirname "$path")"; base="$(basename "$path")"; fi
+      # A future file may sit in a directory that does not exist yet (the day
+      # close notes archive destinations in advance): resolve against the
+      # nearest existing ancestor and keep the missing tail as written.
+      local anchor="$parent" tail=""
+      while [ ! -d "$anchor" ] && [ "$anchor" != "." ] && [ "$anchor" != "/" ]; do
+        tail="$(basename "$anchor")/$tail"
+        anchor="$(dirname "$anchor")"
+      done
+      # --show-prefix gives the path relative to the repo root without the
+      # drive-letter form of the root, which differs between Git Bash and git.
+      prefix="$(git -C "$anchor" rev-parse --show-prefix 2>/dev/null || true)"
+      if git -C "$anchor" rev-parse --git-dir >/dev/null 2>&1; then rel="${prefix}${tail}${base}"; else rel="$path"; fi
+      [ -n "$rel" ] || rel="./"
+      [ -n "$rel" ] || { echo "session-guard: note-file: не удалось определить путь '$path'" >&2; exit 1; }
+      case "$rel" in *$'\n'*|*$'\r'*) echo "session-guard: note-file: путь с переводом строки запрещён" >&2; exit 1 ;; esac
+      printf 'file: %s\n' "$rel" >> "$file"
+      echo "Noted in scope: $rel"
+      ;;
+  esac
+  exit 0
+}
+
+# Read-only: who the guard takes the caller for (WP-592 F7). Skills ask here
+# for the name of their own housekeeping mark instead of guessing the agent;
+# commands that change a mark resolve the identity themselves, never from this
+# output. Answered before the Git Bash path, so it works there too.
+if [ "${1:-}" = whoami ]; then
+  _wa_agent=$(_caller_agent)
+  [[ "$_wa_agent" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$ ]] \
+    || { echo "session-guard: whoami: небезопасный IWE_AGENT '$_wa_agent'" >&2; exit 1; }
+  _wa_harness=$(_caller_harness_id "$_wa_agent")
+  _wa_resolution=$(_caller_resolution)
+  case "$#:${2:-}:${3:-}" in
+    1::) printf 'agent: %s\nharness: %s\nresolution: %s\n' "$_wa_agent" "$_wa_harness" "$_wa_resolution" ;;
+    3:--field:agent) printf '%s\n' "$_wa_agent" ;;
+    3:--field:harness) printf '%s\n' "$_wa_harness" ;;
+    3:--field:resolution) printf '%s\n' "$_wa_resolution" ;;
+    *) echo "session-guard: whoami [--field agent|harness|resolution]" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+
+case "$(uname -s)" in
+  MINGW*|MSYS*) _gb_main "$@" ;;
+esac
 
 IWE_ROOT="${IWE_ROOT:-$HOME/IWE}"
 SESSION_GUARD_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
@@ -49,7 +370,7 @@ SESSION_GUARD_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename 
 # governance repo is named "DS-strategy" (the shipped default — see create-wp.sh).
 GOV_REPO="${IWE_GOVERNANCE_REPO:-DS-strategy}"
 SESSION_DIR="$IWE_ROOT/.iwe-runtime/sessions"
-# WP-485 Ф14 / WP-520: logical freeze paths (default-on). Empty override disables.
+# WP-485 Phase 14 / WP-520: logical freeze paths (default-on). Empty override disables.
 if [ -z "${IWE_FROZEN_CANONICAL_PATH+x}" ]; then
   FROZEN_CANONICAL_PATHS=("$IWE_ROOT/$GOV_REPO" "$IWE_ROOT")
 elif [ -n "$IWE_FROZEN_CANONICAL_PATH" ]; then
@@ -73,7 +394,16 @@ now_date() { date +"%Y-%m-%d"; }
 now_month() { date +"%Y-%m"; }
 fail() { echo "session-guard: $1" >&2; exit "${2:-1}"; }
 
-# WP-485 Ф14 (а∩г): thin isolate helpers
+# Read-only: where this guard appends the history of session opens. Readers
+# such as dt-collect.sh ask here instead of hardcoding a path, so they stay
+# correct whichever guard they run next to (WP-529 F248).
+if [ "$CMD" = "open-log-path" ]; then
+  [ $# -eq 0 ] || fail "open-log-path: no arguments accepted" 1
+  printf '%s\n' "$OPEN_LOG"
+  exit 0
+fi
+
+# WP-485 Phase 14 (a∩g): thin isolate helpers
 ISOLATE_LOCK_DIR="$IWE_ROOT/.iwe-runtime/isolate-locks"
 ISOLATE_LOCK_TTL_SEC="${IWE_ISOLATE_LOCK_TTL_SEC:-120}"
 _ISOLATE_LOCKS_HELD=()
@@ -82,6 +412,7 @@ if [ -f "$_SG_ISOLATE_LIB" ]; then
   # shellcheck source=lib/session-guard-isolate-lib.sh
   . "$_SG_ISOLATE_LIB"
 fi
+
 # issue #954: shared reader of WP numbers; the hypothesis gate in `open` finds the card by
 # the normalised number. The same lookup block as in the other consumers, but OPTIONAL here
 # (_WPN_OPTIONAL=1): a session must still open on an installation without the library, the
@@ -96,7 +427,7 @@ _WPN_OPTIONAL=1
 # IWE_TEMPLATE. <root> is _WPN_ROOT_UP above the file's directory (set by each consumer
 # just above this block: the only per-file difference, checked by test_issue_954_locate.sh).
 # The library is mandatory: not finding it is an installation error, not "WP not found",
-# hence exit 4 and not 1 (memory/protocol-open.md reads exit 1 as "РП не найден").
+# hence exit 4 and not 1 (memory/protocol-open.md reads exit 1 as "WP not found").
 # A consumer that must keep working without the library (session-guard: its hypothesis gate
 # warns and checks the exact card names, it never blocks a session over a missing library)
 # sets _WPN_OPTIONAL=1 next to _WPN_ROOT_UP: WP_NUM_LIB then stays empty and nothing is sourced.
@@ -239,9 +570,13 @@ frozen_checkout_match() {
 }
 
 resolve_isolate_push_script() {
+  # issue #1578: the template ships isolate-push.sh next to this script
+  # (FMT-exocortex-template/scripts/), which neither of the first two
+  # locations covers on a stock install, so close left every isolated copy behind.
   local candidates=(
     "$IWE_ROOT/$GOV_REPO/scripts/isolate-push.sh"
     "$IWE_ROOT/scripts/isolate-push.sh"
+    "$(dirname "$SESSION_GUARD_SELF")/isolate-push.sh"
   )
   local c
   for c in "${candidates[@]}"; do
@@ -824,6 +1159,85 @@ finally:
 PY
 }
 
+_archive_previous_terminal() { # <terminal path> <its .open path>
+  # Issue #1419: a housekeeping semaphore keeps the same name on every open, so
+  # the .closed/.stale left by an earlier run blocks this run's close and stale
+  # rename. Move such a leftover to a unique archive name. A terminal file that
+  # shares the inode with the live .open is this run's own staged close: kept.
+  # Runs under the caller's transition lock.
+  python3 - "$1" "$2" <<'PY'
+import datetime
+import os
+import stat
+import sys
+import uuid
+
+terminal_path, open_path = sys.argv[1:]
+try:
+    terminal = os.lstat(terminal_path)
+except FileNotFoundError:
+    raise SystemExit(0)
+if (
+    not stat.S_ISREG(terminal.st_mode)
+    or terminal.st_uid != os.getuid()
+    or stat.S_IMODE(terminal.st_mode) & 0o022
+):
+    raise SystemExit("previous terminal file is not trusted")
+try:
+    live = os.lstat(open_path)
+except FileNotFoundError:
+    live = None
+if live is not None and (live.st_dev, live.st_ino) == (terminal.st_dev, terminal.st_ino):
+    raise SystemExit(0)
+
+dirname = os.path.dirname(terminal_path)
+terminal_name = os.path.basename(terminal_path)
+family = os.path.basename(open_path) + "."
+# Extra links are trusted only when every name of the inode belongs to this
+# semaphore: an interrupted archive (<terminal>.<stamp>.<id>) or a half-done
+# close later renamed to .stale (.closed and .stale share the inode).
+siblings = []
+for name in os.listdir(dirname):
+    if name == terminal_name or not name.startswith(family):
+        continue
+    try:
+        other = os.lstat(os.path.join(dirname, name))
+    except FileNotFoundError:
+        continue
+    if (other.st_dev, other.st_ino) == (terminal.st_dev, terminal.st_ino):
+        siblings.append(name)
+if terminal.st_nlink != 1 + len(siblings):
+    raise SystemExit("previous terminal file has links outside this semaphore")
+
+
+def fsync_dir():
+    directory = os.open(dirname, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+if any(name.startswith(terminal_name + ".") for name in siblings):
+    # A previous archive of this very file stopped before the unlink: finish it.
+    os.unlink(terminal_path)
+    fsync_dir()
+    raise SystemExit(0)
+stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+archive_path = f"{terminal_path}.{stamp}.{uuid.uuid4().hex[:12]}"
+# os.link refuses an existing name: the archive name is never overwritten.
+os.link(terminal_path, archive_path, follow_symlinks=False)
+fsync_dir()
+current = os.lstat(terminal_path)
+if (current.st_dev, current.st_ino) != (terminal.st_dev, terminal.st_ino):
+    os.unlink(archive_path)
+    raise SystemExit("previous terminal name changed during archive")
+os.unlink(terminal_path)
+fsync_dir()
+print(f"housekeeping: previous {terminal_name} archived as {os.path.basename(archive_path)}", file=sys.stderr)
+PY
+}
+
 _closed_receipt_identity() { # <closed path> <agent> <session-id>
   python3 - "$1" "$2" "$3" <<'PY'
 import os
@@ -927,14 +1341,21 @@ value = " ".join(sys.argv[1].splitlines())
 try:
     import yaml
 except ImportError:
-    print("task: %s" % value)
+    # #1006: the bare fallback used to print the raw value unescaped,
+    # reintroducing the exact ": "-in-value corruption this function exists
+    # to fix (bug-2026-09-09-...), just only when PyYAML happens to be
+    # missing. A double-quoted YAML scalar accepts the same range of values
+    # that PyYAML would reach for quoting on, without needing the full
+    # plain-scalar grammar.
+    escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+    print("task: \"%s\"" % escaped)
     raise SystemExit(0)
 sys.stdout.write(yaml.safe_dump({"task": value}, allow_unicode=True, default_flow_style=False, width=10**7).rstrip("\n"))
 ' "$1"
 }
 
 # resolve_orz_sessions_dir -- forward-port from ~/IWE/scripts/session-guard.sh
-# (WP-526 Ф2, 29.08; this FMT copy stays on the reduced/freeze-canonical
+# (WP-526 Phase 2, 29.08; this FMT copy stays on the reduced/freeze-canonical
 # variant per WP-546, so only this one function is ported, not the file).
 # Three-way resolver for the sessions-content root: MC-sessions is created
 # "on demand", not by setup.sh (pilot decision 18.08), so an install that
@@ -951,6 +1372,36 @@ sys.stdout.write(yaml.safe_dump({"task": value}, allow_unicode=True, default_flo
 #   4. Default path doesn't exist at all -- genuinely unmigrated. Legacy
 #      fallback to "$GOV_REPO/sessions" with a visible WARN, same
 #      behaviour as before this function existed.
+# governance_checkout_for_cwd -- the governance checkout this session works in.
+# Without --isolate the semaphore always recorded the canonical path, even
+# when open ran from a manual `git worktree add` of the governance repo, so
+# close never looked at that worktree's unpushed commits (issue #823). A
+# linked worktree is recognised by sharing the canonical repo's git common
+# dir; anything else keeps the canonical path.
+# git_common_dir DIR -- physical path of DIR's shared git dir (same for the
+# main checkout and every linked worktree of one repository).
+git_common_dir() {
+  (cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || true
+}
+# same_git_repo A B -- A and B are checkouts (main or linked) of one repository.
+same_git_repo() {
+  local a b
+  a=$(git_common_dir "$1"); b=$(git_common_dir "$2")
+  [ -n "$a" ] && [ "$a" = "$b" ]
+}
+governance_checkout_for_cwd() {
+  local canon="$IWE_ROOT/$GOV_REPO" top
+  top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  if [ -n "$top" ] && [ "$(realpath "$top" 2>/dev/null)" != "$(realpath "$canon" 2>/dev/null)" ] \
+     && same_git_repo "$top" "$canon"; then
+    realpath "$top"
+    return 0
+  fi
+  echo "$canon"
+}
+
+# --no-create: report the legacy path without creating it (open under
+# --isolate decides where the scaffold goes only after the worktree exists).
 resolve_orz_sessions_dir() {
   if [ -n "${IWE_SESSIONS_ROOT:-}" ]; then
     if [ -d "$IWE_SESSIONS_ROOT" ] && git -C "$IWE_SESSIONS_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
@@ -971,7 +1422,7 @@ resolve_orz_sessions_dir() {
 
   echo "WARN: MC-sessions не найден ($default_mc) -- использую legacy-путь \$GOV_REPO/sessions (обычное поведение немигрированной установки шаблона)" >&2
   local legacy="$IWE_ROOT/$GOV_REPO/sessions"
-  mkdir -p "$legacy"
+  [ "${1:-}" = "--no-create" ] || mkdir -p "$legacy"
   echo "$legacy"
 }
 # Passive default here (no resolver call, no side effect) -- this line runs
@@ -991,28 +1442,34 @@ semaphore_epoch() {
     || date -u -d "$timestamp" +%s 2>/dev/null
 }
 
-# --- Lease: право семафора разрешать коммит (WP-484 Ф49, 04.08, пир-сессия с Codex) ---
+# --- Lease: the semaphore's right to allow commits (WP-484 Phase 49, 04.08, peer session with Codex) ---
 #
-# Семафор несёт две РАЗНЫЕ функции, которые до сих пор были склеены в одном
-# состоянии `.open`:
-#   А — «сессия существует, не трогай её»;
-#   Б — «файлы этой сессии разрешены к коммиту» (scope gate ниже).
-# WP-507 (30.07) — брошенный семафор 4.5h раздавал функцию Б чужим файлам.
-# Лечили это авто-карантином по возрасту в `open`, но он отнимает функцию А:
-# любая сессия старше TTL уезжала в `.orphaned-*`, как только тот же агент
-# открывал вторую, и после этого не могла завершить Quick Close (`close`
-# выбирает только `*.open`). На диске 155 таких файлов против 293 закрытых
-# штатно. Разделение функций снимает конфликт: возраст отзывает только Б.
+# The semaphore carries two DIFFERENT functions that until now were glued together in a single
+# `.open` state:
+#   A — "the session exists, do not touch it";
+#   B — "this session's files are allowed to be committed" (scope gate below).
+# WP-507 (30.07) — an abandoned 4.5h semaphore handed out function B to foreign files.
+# This was treated with an age-based auto-quarantine in `open`, but that takes away function A:
+# any session older than the TTL went to `.orphaned-*` as soon as the same agent
+# opened a second one, and afterwards could not finish Quick Close (`close`
+# picks only `*.open`). On disk there are 155 such files against 293 closed
+# normally. Separating the functions removes the conflict: age revokes only B.
 #
-# Аренда живёт в ОТДЕЛЬНОМ файле `<semaphore>.lease`, а не строкой в семафоре:
-#   1. append в семафор двигает его mtime, а scope gate сравнивает mtime файлов
-#      с mtime семафора — продление аренды молча отзывало бы право у файлов,
-#      отредактированных до продления;
-#   2. повторные append дают неоднозначность «первая или последняя запись»
-#      (sweep_orphaned_semaphores выше читает `head -1`);
-#   3. имя файла аренды производно от имени семафора — привязка к конкретной
-#      сессии структурная, продлить чужую аренду «заодно» нельзя.
-LEASE_SEC="${IWE_SESSION_LEASE_SEC:-14400}"  # 4h; продление — `renew`
+# The lease lives in a SEPARATE file `<semaphore>.lease`, not as a line in the semaphore:
+#   1. an append to the semaphore moves its mtime, and the scope gate compares the files' mtime
+#      with the semaphore's mtime — extending the lease would silently revoke the right from files
+#      edited before the extension;
+#   2. repeated appends make "first or last entry" ambiguous
+#      (sweep_orphaned_semaphores above reads `head -1`);
+#   3. the lease file name is derived from the semaphore name — the binding to a specific
+#      session is structural, so someone else's lease cannot be extended "while at it".
+# Default 24h, not the author's 4h: WP-484 Phase 49 protected against an orphaned
+# semaphore handing commit rights to a DIFFERENT concurrent agent on the same
+# checkout (author runs Kimi+Codex+Claude in parallel). A solo install has no
+# second agent to race against, so the original 4h just blocked a normal
+# single-session workday without protecting anything — set IWE_SESSION_LEASE_SEC
+# explicitly if you do run concurrent agents against one checkout.
+LEASE_SEC="${IWE_SESSION_LEASE_SEC:-86400}"  # 24h; extension — `renew`
 
 lease_deadline_epoch() {
   local semaphore="$1" base_epoch renewed_at renewed_epoch=""
@@ -1030,9 +1487,9 @@ lease_deadline_epoch() {
   echo $(( base_epoch + LEASE_SEC ))
 }
 
-# Семафор без разбираемой метки времени (до-WP-484 или битый) НЕ получает
-# полномочий: именно этот случай независимое ревью 01.08 пометило как риск
-# ослабления scope gate, а авто-карантин его не покрывает by design.
+# A semaphore without a parseable timestamp (pre-WP-484 or corrupt) does NOT get
+# authority: this is exactly the case the independent review of 01.08 flagged as a risk of
+# weakening the scope gate, and the auto-quarantine does not cover it by design.
 lease_valid() {
   local semaphore="$1" deadline
   deadline=$(lease_deadline_epoch "$semaphore") || return 1
@@ -1090,6 +1547,42 @@ orz_agent_name() {
 #   1 — no open semaphore at all for this agent
 #   2 — ambiguous or requested --wp/--slug matched nothing; candidate list
 #       already printed to stderr, caller should just propagate a failure
+# WP-484 Ф301 (И-11), adapted from the author's source 11.11: a second live semaphore
+# for the same work in the same conversation is how a session ends up with a mark
+# nobody closes. Opening stays allowed (the peer skill legitimately opens its own
+# after the WP Gate); the sibling is named at open, not discovered later. Only the
+# harness conversation id can tell "same conversation", so without it nothing is said.
+_wp_key() { # <wp> — comparable form: WP-44, 044 and 44 name one card
+  local n
+  if type wp_num_normalize >/dev/null 2>&1 && n=$(wp_num_normalize "$1" 2>/dev/null) && [ -n "$n" ]; then
+    printf '%s\n' "$n"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+warn_sibling_semaphores() { # <agent> <wp> <slug> <own .open path>
+  local agent="$1" wp_key slug="$3" own="$4" file other_wp other_slug
+  local own_harness
+  own_harness=$(_caller_harness_id "$agent")
+  [ -n "$own_harness" ] || return 0
+  wp_key=$(_wp_key "$2")
+  # Same agent only: `close --slug` selects among this agent's semaphores, so the
+  # printed exit must address one of them.
+  for file in "$SESSION_DIR/$agent"-*.open; do
+    [ -f "$file" ] && [ "$file" != "$own" ] || continue
+    grep -qxF "harness_session_id: $own_harness" "$file" || continue
+    # Housekeeping semaphores carry no wp: line; a file may vanish between reads.
+    # Under `set -euo pipefail` a failed read must skip the file, not abort open.
+    other_wp=$(grep -m1 '^wp: ' "$file" | cut -d' ' -f2-) || continue
+    [ -n "$other_wp" ] && [ "$(_wp_key "$other_wp")" = "$wp_key" ] || continue
+    other_slug=$(grep -m1 '^slug: ' "$file" | cut -d' ' -f2-) || continue
+    [ -n "$other_slug" ] && [ "$other_slug" != "$slug" ] || continue
+    printf "open: ПРЕДУПРЕЖДЕНИЕ: в этой беседе на тот же РП уже есть живая отметка '%s' (%s). Когда её работа закончена, закрой её: session-guard.sh close --agent %q --slug %q\n" \
+      "$other_slug" "$(basename "$file")" "$agent" "$other_slug" >&2
+  done
+}
+
 list_candidates() { # list_candidates <agent> — one path per line, newest first
   ls -t "$SESSION_DIR/${1}"-*.open 2>/dev/null || true
 }
@@ -1115,11 +1608,11 @@ select_semaphore() {
       [ -z "$cand" ] && continue
       cand_wp=$(grep "^wp: " "$cand" | cut -d' ' -f2- || true)
       cand_slug=$(grep "^slug: " "$cand" | cut -d' ' -f2- || true)
-      # WP-530 Ф12 (20.08, пир-сессия с Codex): with both selectors given, this
+      # WP-530 Phase 12 (20.08, peer session with Codex): with both selectors given, this
       # must be an intersection -- a plain OR (as this copy had until now)
       # matches a stale sibling session sharing only the wp, causing false
       # ambiguity. Synced from the canonical ~/IWE/scripts/session-guard.sh
-      # (WP-484 Ф49, 04.08) -- same fix, this copy just hadn't received it.
+      # (WP-484 Phase 49, 04.08) -- same fix, this copy just hadn't received it.
       if { [ -n "$want_wp" ] && [ -n "$want_slug" ] &&
            [ "$cand_wp" = "$want_wp" ] && [ "$cand_slug" = "$want_slug" ]; } || \
          { [ -z "$want_slug" ] && [ -n "$want_wp" ] && [ "$cand_wp" = "$want_wp" ]; } || \
@@ -1133,11 +1626,11 @@ select_semaphore() {
       return 0
     fi
 
-    # WP-484 Ф49 (04.08, Codex): раньше здесь стоял `break` на первом совпадении,
-    # то есть при двух открытых сессиях одного РП выбиралась просто новейшая по
-    # mtime — и `close` закрывал не ту сессию, а `note-file` отдавал право на
-    # коммит чужой работе. Совпало несколько — это отказ, а не догадка: уточни
-    # --slug или --session-id.
+    # WP-484 Phase 49 (04.08, Codex): previously there was a `break` on the first match here,
+    # meaning that with two open sessions of the same WP the newest by
+    # mtime was simply chosen — and `close` closed the wrong session, while `note-file` gave the right to
+    # commit to someone else's work. Several matches are a refusal, not a guess: specify
+    # --slug or --session-id.
     if [ "${#matches[@]}" -gt 1 ]; then
       echo "session-guard: под wp='$want_wp' slug='$want_slug' подходит несколько сессий агента '$agent' — уточни:" >&2
       print_candidates "$(printf '%s\n' "${matches[@]}")"
@@ -1233,6 +1726,7 @@ ISOLATED_WORKTREE_BRANCH=""
 FORCE_FLAG=0
 UNFREEZE_REASON=""
 CANONICAL_OWNER=""
+ONLY_OWN_HARNESS=0
 POSITIONAL=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -1247,6 +1741,7 @@ while [[ $# -gt 0 ]]; do
     --reason) UNFREEZE_REASON="$2"; shift 2 ;;
     --canonical-owner) CANONICAL_OWNER="$2"; shift 2 ;;
     --housekeeping) HOUSEKEEPING="$2"; shift 2 ;;
+    --only-own-harness) ONLY_OWN_HARNESS=1; shift ;;
     --personality) PERSONALITY="$2"; shift 2 ;;
     --session-id) SESSION_ID_ARG="$2"; shift 2 ;;
     --owner-pid) OWNER_PID="$2"; shift 2 ;;
@@ -1255,7 +1750,7 @@ while [[ $# -gt 0 ]]; do
     --force-no-reflection) FORCE_NO_REFLECTION="$2"; shift 2 ;;
     --close-path) CLOSE_PATH="$2"; shift 2 ;;
     --)       shift; POSITIONAL+=("$@"); break ;;
-    # WP-7 Ф83: was a silent `shift` -- unrecognized flags vanished with no diagnostic.
+    # WP-7 Phase 83: was a silent `shift` -- unrecognized flags vanished with no diagnostic.
     -*)       fail "неизвестный флаг: $1" 1 ;;
     *)        POSITIONAL+=("$1"); shift ;;
   esac
@@ -1280,6 +1775,17 @@ if [ "$CMD" = "__quarantine-dead" ]; then
   _safe_session_token "$QUARANTINE_AGENT" || fail "internal quarantine: invalid agent identity" 1
   _safe_session_token "$QUARANTINE_SESSION" || fail "internal quarantine: no exact session identity" 1
   _ensure_session_transition_lock "$QUARANTINE_SEM" "$QUARANTINE_SESSION"
+  # Issue #1461: a housekeeping open made before the #1419 fix can sit next to
+  # an earlier run's .closed, which makes the identity check below refuse
+  # forever. Archive that leftover first, but only for a housekeeping
+  # semaphore whose file name (already confined to SESSION_DIR above) is
+  # exactly the one open --housekeeping builds for this agent and session:
+  # no other session's terminal file is moved.
+  if [[ "$QUARANTINE_SESSION" == housekeeping-* ]] \
+    && [ "$(basename "$QUARANTINE_SEM")" = "${QUARANTINE_AGENT}-${QUARANTINE_SESSION}.open" ]; then
+    _archive_previous_terminal "${QUARANTINE_SEM}.closed" "$QUARANTINE_SEM" \
+      || fail "internal quarantine: previous .closed could not be archived" 1
+  fi
   _locked_open_identity "$QUARANTINE_SEM" "$QUARANTINE_AGENT" "$QUARANTINE_SESSION" 0 \
     || fail "internal quarantine: identity changed or close already staged" 1
   [ "$(grep '^pid: ' "$QUARANTINE_SEM" | head -1 | cut -d' ' -f2- || true)" = "$QUARANTINE_PID" ] \
@@ -1291,6 +1797,116 @@ if [ "$CMD" = "__quarantine-dead" ]; then
   rm -f "${QUARANTINE_SEM}.lease"
   exit 0
 fi
+
+# --- isolate helpers shared by WP-bound and housekeeping opens ---
+# _isolate_fetch_reason <git-fetch-stderr> <branch>: a classified cause only.
+# Git may echo credentials embedded in a remote URL, so the raw error is never printed.
+_isolate_fetch_reason() {
+  case "$1" in
+    *"Could not resolve host"*|*"Name or service not known"*) echo "имя сервера не разрешается" ;;
+    *"Failed to connect"*|*"Connection refused"*|*"Network is unreachable"*|*"Could not connect"*) echo "нет соединения с origin" ;;
+    *"Authentication failed"*|*"Permission denied (publickey)"*|*"could not read Username"*) echo "ошибка авторизации origin" ;;
+    *"couldn't find remote ref"*) echo "на origin нет ветки $2" ;;
+    *) echo "причина не классифицирована; проверь git fetch origin $2 локально" ;;
+  esac
+}
+
+# _isolate_add_worktree <base> <path> <branch> <start-ref> <store-real> [offline]
+# Creates the worktree on a new branch and removes it again if it resolved outside
+# the isolated-worktrees store. `offline` = start from a verified local commit
+# without any remote query (no lazy fetch of partial-clone objects).
+_isolate_add_worktree() {
+  local base="$1" path="$2" branch="$3" start="$4" store_real="$5" mode="${6:-}" real
+  if [ "$mode" = offline ]; then
+    GIT_NO_LAZY_FETCH=1 git -C "$base" worktree add -b "$branch" "$path" "$start" \
+      || fail "--isolate: git worktree add от --base-sha не удался" 1
+  else
+    git -C "$base" worktree add -b "$branch" "$path" "$start" \
+      || fail "--isolate: git worktree add не удался" 1
+  fi
+  real=$(realpath "$path" 2>/dev/null || echo "$path")
+  case "$real" in
+    "$store_real"/*) : ;;
+    *)
+      git -C "$base" worktree remove --force "$path" 2>/dev/null || rm -rf "$path"
+      fail "--isolate: worktree вне store — удалён" 1
+      ;;
+  esac
+}
+
+# _publish_isolated_worktree <semaphore>: on close, deliver the commits of the
+# session's isolated worktree (isolate-push) and remove it; a failed push keeps it.
+_publish_isolated_worktree() {
+  local sem="$1" wt push_bin target
+  wt=$(grep "^isolated_worktree: " "$sem" 2>/dev/null | head -1 | cut -d" " -f2- || true)
+  [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  if ! push_bin=$(resolve_isolate_push_script); then
+    echo "⚠️  isolate-push.sh не найден ($GOV_REPO/scripts, $IWE_ROOT/scripts или $(dirname "$SESSION_GUARD_SELF")) — worktree оставлен: $wt" >&2
+    return 0
+  fi
+  echo "session-guard: close: isolate-push через $push_bin" >&2
+  # The same target open isolated from: origin's default branch, `main`
+  # only when origin/HEAD is unknown. A hard-coded `main` never delivered
+  # a repo whose default branch is named otherwise.
+  target="$(git -C "$wt" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's#^refs/remotes/origin/##' || true)"
+  target="${target:-main}"
+  if ! IWE_GOVERNANCE_REPO="$GOV_REPO" bash "$push_bin" "$wt" "$target"; then
+    echo "⚠️  isolate-push не завершился успешно — worktree оставлен: $wt" >&2
+    return 0
+  fi
+  git -C "$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null | sed "s|/.git$||;s|/$||" || true)" worktree remove --force "$wt" 2>/dev/null \
+    || git worktree remove --force "$wt" 2>/dev/null \
+    || echo "⚠️  не удалось удалить isolate worktree $wt" >&2
+}
+
+# Housekeeping reasons whose protocol writes the governance documents and may
+# therefore work in an isolated copy without a WP (issue #1659: the weekly and
+# monthly strategy session edits the week documents, which are no work product).
+ISOLATABLE_HOUSEKEEPING_REASONS='^strategy-session$'
+
+# _open_housekeeping_isolate: create the isolated copy of the governance repository
+# for `open --housekeeping <reason> --isolate`; sets ISOLATED_WORKTREE_PATH/_BRANCH.
+# Run from the governance repository only: the reason exists for its documents.
+_open_housekeeping_isolate() {
+  local base default_branch store store_real name fetch_error fetch_rc local_sha offline_command
+  type with_isolate_lock >/dev/null 2>&1 || fail "--isolate: session-guard-isolate-lib.sh не подключён" 1
+  base="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$base" ] || fail "--isolate: текущий каталог не git-репозиторий" 1
+  same_git_repo "$base" "$IWE_ROOT/$GOV_REPO" \
+    || fail "open --housekeeping ${HOUSEKEEPING} --isolate: запусти из репозитория управления ($IWE_ROOT/$GOV_REPO), а не из $base" 1
+  default_branch="$(git -C "$base" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's#^refs/remotes/origin/##' || true)"
+  default_branch="${default_branch:-main}"
+  store="$IWE_ROOT/.iwe-runtime/isolated-worktrees"
+  mkdir -p "$store"
+  store_real="$(realpath "$store")"
+  # A timestamp and entropy keep every run on its own branch: the semaphore name is
+  # fixed per reason, but a published copy's branch must not be reused.
+  name="${AGENT}-${HK_SESSION_ID}-$(date +%s)-$(isolate_entropy_suffix)"
+  ISOLATED_WORKTREE_PATH="$store/$name"
+  ISOLATED_WORKTREE_BRANCH="session-isolate/$name"
+  printf 'session-guard: --isolate: изолирую %q (remote: origin)\n' "$base" >&2
+  if [ -n "${BASE_SHA:-}" ]; then
+    GIT_NO_LAZY_FETCH=1 git -C "$base" cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+      || fail "--isolate: --base-sha '$BASE_SHA' не является коммитом в ($base)" 1
+    with_isolate_lock "$name" _isolate_add_worktree "$base" "$ISOLATED_WORKTREE_PATH" \
+      "$ISOLATED_WORKTREE_BRANCH" "$BASE_SHA" "$store_real" offline
+  else
+    if ! fetch_error=$(LC_ALL=C GIT_TERMINAL_PROMPT=0 git -C "$base" fetch origin "$default_branch" 2>&1); then
+      fetch_rc=$?
+      echo "session-guard: --isolate: origin/$default_branch недоступен: $(_isolate_fetch_reason "$fetch_error" "$default_branch") (git fetch, код $fetch_rc)." >&2
+      local_sha=$(git -C "$base" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)
+      if [ -n "$local_sha" ]; then
+        printf -v offline_command '%q ' bash "$SESSION_GUARD_SELF" open --housekeeping "$HOUSEKEEPING" --isolate --agent "$AGENT" --base-sha "$local_sha"
+        printf 'session-guard: Офлайн после проверки ревизии: (cd -- %q && %s)\n' "$base" "$offline_command" >&2
+      fi
+      fail "--isolate: отдельная копия не создана; канон не изменён" 1
+    fi
+    with_isolate_lock "$name" _isolate_add_worktree "$base" "$ISOLATED_WORKTREE_PATH" \
+      "$ISOLATED_WORKTREE_BRANCH" "origin/$default_branch" "$store_real"
+  fi
+  ISOLATED_WORKTREE_PATH=$(realpath "$ISOLATED_WORKTREE_PATH" 2>/dev/null) \
+    || fail "--isolate: не удалось канонизировать путь worktree" 1
+}
 
 # --- OPEN ---
 if [ "$CMD" = "open" ]; then
@@ -1306,10 +1922,10 @@ if [ "$CMD" = "open" ]; then
     [[ "$OWNER_PID" =~ ^[1-9][0-9]*$ ]] || fail "open: --owner-pid должен быть положительным PID" 1
     kill -0 "$OWNER_PID" 2>/dev/null || fail "open: --owner-pid $OWNER_PID не существует" 1
   fi
-  # WP-510 Патч 4: personality — маршрутизирующая метка "какая ИИ-личность вела
-  # сессию", не допуск к памяти (PIPE-14 решает перенос отдельно). Пустой флаг =
-  # unassigned — тот же итог, что и явный `--personality unassigned`, разница
-  # explicit/default не хранится (consensus 2026-08-04-11-codex-wp510-patch4-proposed).
+  # WP-510 Patch 4: personality — a routing label "which AI personality led the
+  # session", not a memory access permit (PIPE-14 decides the transfer separately). An empty flag =
+  # unassigned — the same outcome as an explicit `--personality unassigned`; the
+  # explicit/default difference is not stored (consensus 2026-08-04-11-codex-wp510-patch4-proposed).
   PERSONALITY="${PERSONALITY:-unassigned}"
   if [ "$PERSONALITY" != "unassigned" ] && ! [[ "$PERSONALITY" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
     fail "--personality: ожидается 'unassigned' либо UUID вида 8-4-4-4-12 (получено: '$PERSONALITY')" 1
@@ -1321,9 +1937,27 @@ if [ "$CMD" = "open" ]; then
     HK_FILE="$SESSION_DIR/${AGENT}-housekeeping-${HOUSEKEEPING}.open"
     HK_SESSION_ID="housekeeping-${HOUSEKEEPING}"
     _safe_session_token "$HK_SESSION_ID" || fail "open --housekeeping: идентификатор слишком длинный" 1
+    if [ "${ISOLATE_FLAG:-0}" = "1" ] && ! printf '%s' "$HOUSEKEEPING" | grep -qE "$ISOLATABLE_HOUSEKEEPING_REASONS"; then
+      fail "open --housekeeping ${HOUSEKEEPING} --isolate: отдельная копия без РП есть только у сессии стратегирования (strategy-session); остальным служебным сессиям она не нужна" 1
+    fi
     _ensure_session_transition_lock "$HK_FILE" "$HK_SESSION_ID"
     HK_MAX_AGE=1800  # 30 minutes default TTL for housekeeping semaphores
     NOW_EPOCH=$(date +%s)
+    # issue #1659: a housekeeping session with an isolated copy may hold unpublished
+    # commits, so it is never renamed to .stale by age. The same conversation re-enters
+    # its copy; any other open is refused until `close` publishes the copy.
+    HK_EXISTING_WT=""
+    [ -f "$HK_FILE" ] && HK_EXISTING_WT=$(grep "^isolated_worktree: " "$HK_FILE" | head -1 | cut -d' ' -f2- || true)
+    if [ -n "$HK_EXISTING_WT" ] && [ -d "$HK_EXISTING_WT" ]; then
+      if [ "${ISOLATE_FLAG:-0}" = "1" ] && _caller_owns_record "$HK_FILE" "$AGENT"; then
+        HK_EXISTING_BRANCH=$(grep "^isolated_branch: " "$HK_FILE" | head -1 | cut -d' ' -f2- || true)
+        echo "Housekeeping OPEN (re-entry): $HK_FILE (reason: $HOUSEKEEPING)"
+        printf '{"worktree_path": "%s", "branch": "%s", "session_id": "%s"}\n' \
+          "$HK_EXISTING_WT" "$HK_EXISTING_BRANCH" "$HK_SESSION_ID"
+        exit 0
+      fi
+      fail "open --housekeeping: сессия '${HOUSEKEEPING}' уже открыта с отдельной копией $HK_EXISTING_WT (другой беседой или без --isolate). Закрой её — close --housekeeping ${HOUSEKEEPING} --agent $AGENT опубликует копию — и открой заново" 1
+    fi
     if [ -f "$HK_FILE" ]; then
       HK_CREATED=$(grep "^created_at: " "$HK_FILE" | cut -d' ' -f2- || echo "")
       if [ -n "$HK_CREATED" ]; then
@@ -1331,6 +1965,8 @@ if [ "$CMD" = "open" ]; then
         if [ -n "$HK_CREATED_EPOCH" ]; then
           HK_AGE=$(( NOW_EPOCH - HK_CREATED_EPOCH ))
           if [ "$HK_AGE" -gt "$HK_MAX_AGE" ]; then
+            _archive_previous_terminal "${HK_FILE}.stale" "$HK_FILE" \
+              || fail "open --housekeeping: прошлый .stale не удалось перенести в архив; существующий open сохранён" 1
             _terminal_move_no_clobber "$HK_FILE" "${HK_FILE}.stale" \
               || fail "open --housekeeping: .stale destination collision; существующий open сохранён" 1
             rm -f "${HK_FILE}.lease"
@@ -1340,6 +1976,11 @@ if [ "$CMD" = "open" ]; then
           fi
         fi
       fi
+    fi
+    _archive_previous_terminal "${HK_FILE}.closed" "$HK_FILE" \
+      || fail "open --housekeeping: прошлый .closed не удалось перенести в архив" 1
+    if [ "${ISOLATE_FLAG:-0}" = "1" ]; then
+      _open_housekeeping_isolate
     fi
     HK_TMP=$(mktemp "$SESSION_DIR/.session-open.XXXXXX")
     chmod 600 "$HK_TMP"
@@ -1360,7 +2001,7 @@ if [ "$CMD" = "open" ]; then
       # document for a strict reader regardless; the real fix is
       # validating/restricting `--housekeeping` to a path-safe token, a
       # separate, larger decision than this bug's scope (bug-2026-09-09-
-      # git-wrapper-blocked-by-corrupt-semaphore.md, "Резолюция", 2026-09-10).
+      # git-wrapper-blocked-by-corrupt-semaphore.md, "Resolution", 2026-09-10).
       echo "housekeeping: $HOUSEKEEPING"
       # bug-2026-07-10 (Day Close): select_semaphore() only matches on `wp:`/`slug:`
       # lines. Without this, 2+ open housekeeping semaphores are permanently
@@ -1368,32 +2009,52 @@ if [ "$CMD" = "open" ]; then
       echo "slug: $HOUSEKEEPING"
       echo "session_id: $HK_SESSION_ID"
       echo "created_at: $(now_iso)"
+      # WP-561, cold-review (peer-session 2026-10-22-17): session-open-gate.sh
+      # only ever selects semaphores carrying a literal `harness_session_id:
+      # $SESSION_ID` line -- without it ALL housekeeping reasons (day-open,
+      # day-close, week-close, month-close, update-delivery) are invisible to
+      # that gate's whitelist check, same gap as the plain open path already
+      # closes below (this fix mirrors that, scoped to housekeeping).
+      _print_harness_line "$AGENT"
       # $$ here is session-guard.sh's own transient process — already dead by
       # the time anyone checks it (verified live 08.08: recorded pid was dead
       # within the same second). $CLAUDE_PID is the actual long-lived Claude
       # Code process that stays alive for the whole session; other agents keep
       # today's behavior (transient $$, harmless — dead-pid check just never
       # fires for them, same as before this fix).
-      echo "pid: ${OWNER_PID:-${CLAUDE_PID:-$$}}"
+      _hk2_open_pid="${OWNER_PID:-${CLAUDE_PID:-$$}}"
+      echo "pid: $_hk2_open_pid"
+      _hk2_open_pid_start_id=$(_owner_pid_start_id "$_hk2_open_pid")
+      [ -n "$_hk2_open_pid_start_id" ] && echo "pid_start_id: $_hk2_open_pid_start_id"
+      if [ -n "${ISOLATED_WORKTREE_PATH:-}" ]; then
+        echo "governance_worktree: $ISOLATED_WORKTREE_PATH"
+        echo "isolated_worktree: $ISOLATED_WORKTREE_PATH"
+        echo "isolated_branch: $ISOLATED_WORKTREE_BRANCH"
+      fi
       echo "---"
     } > "$HK_TMP"
     _publish_open_no_clobber "$HK_TMP" "$HK_FILE" \
       || { rm -f "$HK_TMP"; fail "open --housekeeping: семафор появился параллельно; существующий файл не изменён" 1; }
     echo "Housekeeping OPEN: $HK_FILE (reason: $HOUSEKEEPING)"
+    if [ -n "${ISOLATED_WORKTREE_PATH:-}" ]; then
+      printf '{"worktree_path": "%s", "branch": "%s", "session_id": "%s"}\n' \
+        "$ISOLATED_WORKTREE_PATH" "$ISOLATED_WORKTREE_BRANCH" "$HK_SESSION_ID"
+      echo "⚠️  cd \"$ISOLATED_WORKTREE_PATH\" перед следующим действием -- рабочий каталог не переключается автоматически." >&2
+    fi
     exit 0
   fi
 
   [ -z "$WP" ] && fail "--wp обязателен для open" 2
 
-  # WP-518: создание РП и начало работы — разные решения. Новый создатель
-  # карточек пишет `hypothesis_relation: unclassified`, пока пилот не выбрал
-  # смысл работы в контуре ставок. Такой РП можно зарегистрировать и
-  # обсудить, но нельзя открыть для изменения файлов: иначе значение
-  # обязательного поля превращается в необязательную пометку.
+  # WP-518: creating a WP and starting work are different decisions. The new card
+  # creator writes `hypothesis_relation: unclassified` until the pilot has chosen the
+  # meaning of the work within the bets loop. Such a WP can be registered and
+  # discussed, but cannot be opened for file changes: otherwise the value of the
+  # required field turns into an optional note.
   #
-  # Отсутствующее поле намеренно не блокируется: это карточка, созданная до
-  # введения контракта, и массовое дообогащение исторических РП не является
-  # безопасным побочным эффектом открытия одной сессии.
+  # A missing field is intentionally not blocked: this is a card created before the
+  # contract was introduced, and mass back-filling of historical WPs is not a
+  # safe side effect of opening a single session.
   # issue #954: --wp 44, 044, WP-44 and WP-044 name one card (folder WP-044/), so every
   # place the card can be written is checked and ANY of them still marked unclassified
   # blocks the open (see wp_card_candidates). A note that merely carries `wp: N` is not a card.
@@ -1422,13 +2083,13 @@ if [ "$CMD" = "open" ]; then
 
   # Report stale semaphores of the same agent — WITHOUT quarantining them.
   #
-  # WP-484 Ф49 (04.08): this loop used to `mv` every semaphore older than the
+  # WP-484 Phase 49 (04.08): this loop used to `mv` every semaphore older than the
   # TTL into `.orphaned-*`. Age alone proves nothing about liveness, so it kept
   # killing sessions that were actively working — live case that triggered the
   # fix: a WP-7 session whose semaphore had been written to one minute earlier
   # was quarantined because `opened_at` was 43 minutes old. Once renamed, the
   # session can no longer close (`close` only selects `*.open`) — that is the
-  # mechanism behind Ф49's "delivered work, no formal Quick Close".
+  # mechanism behind Phase 49's "delivered work, no formal Quick Close".
   # Liveness is now decided where it matters (scope gate, via `lease_valid`),
   # and quarantine stays only where a real death signal exists: a dead pid in
   # `sweep_orphaned_semaphores` above.
@@ -1439,12 +2100,12 @@ if [ "$CMD" = "open" ]; then
     [ -z "$STALE" ] && continue
     [ -f "$STALE" ] || continue
     # Age by `opened_at:` (when the session actually started), not mtime —
-    # WP-484 Нить1 (peer-session 2026-07-31-14-wp484-session-close-discipline):
+    # WP-484 Thread 1 (peer-session 2026-07-31-14-wp484-session-close-discipline):
     # any unrelated append (note-file, a stray write into the wrong semaphore)
     # bumps mtime and resets the TTL clock, which is exactly how a truly
     # abandoned semaphore (WP-507, 30.07) survived auto-orphan for 4.5h while
     # collecting other sessions' files. Falls back to created_at, then to a
-    # loud WARN (no more silent mtime fallback — see WP-484 Ф31 below).
+    # loud WARN (no more silent mtime fallback — see WP-484 Phase 31 below).
     STALE_OPENED_AT=$(grep "^opened_at: " "$STALE" | cut -d' ' -f2- || true)
     STALE_EPOCH=""
     if [ -n "$STALE_OPENED_AT" ]; then
@@ -1453,7 +2114,7 @@ if [ "$CMD" = "open" ]; then
     fi
     # Fallback to mtime is REMOVED to prevent WP-507-style orphan resurrection
     # (append-operations updating mtime restart the TTL clock).
-    # If opened_at failed, try created_at (immutable backup added in WP-484 Ф31).
+    # If opened_at failed, try created_at (immutable backup added in WP-484 Phase 31).
     if [ -z "$STALE_EPOCH" ]; then
       STALE_CREATED_AT=$(grep "^created_at: " "$STALE" | cut -d' ' -f2- || true)
       if [ -n "$STALE_CREATED_AT" ]; then
@@ -1476,8 +2137,15 @@ if [ "$CMD" = "open" ]; then
       if lease_valid "$STALE"; then
         echo "NOTE: у агента открыта долгая сессия $(basename "$STALE") (WP: $STALE_WP, возраст ${STALE_AGE}s) — права на коммит действуют, не трогаю" >&2
       else
+        STALE_HK=$(grep "^housekeeping: " "$STALE" | cut -d' ' -f2- || true)
         echo "WARNING: сессия $(basename "$STALE") (WP: $STALE_WP, возраст ${STALE_AGE}s) потеряла права на коммит." >&2
-        echo "         Закрой её (close --wp $STALE_WP) или продли: renew --wp $STALE_WP" >&2
+        if [ -n "$STALE_HK" ]; then
+          # issue #1506: a housekeeping semaphore has no wp, so "close --wp unknown"
+          # cannot close it; point at the command that does.
+          echo "         Закрой её: close --housekeeping $STALE_HK --agent $AGENT" >&2
+        else
+          echo "         Закрой её (close --wp $STALE_WP) или продли: renew --wp $STALE_WP" >&2
+        fi
       fi
     fi
   done < <(ls -t "$SESSION_DIR/${AGENT}"-*.open 2>/dev/null || true)
@@ -1501,6 +2169,7 @@ if [ "$CMD" = "open" ]; then
       -name "$(basename "$SEM_FILE").*" -print -quit 2>/dev/null | grep -q .; then
     fail "open: для exact session_id '$SESSION_ID' уже есть terminal/lease state; выбери новый идентификатор" 1
   fi
+  warn_sibling_semaphores "$AGENT" "$WP" "${SLUG:-$WP}" "$SEM_FILE"
   # WP-484 (31.07, data-pipeline-audit-2026-07-30.md §3.3): a caller-supplied slug
   # sometimes already carries today's date (Kimi free-text `--slug`, human habit) —
   # confirmed live on real files, e.g. sessions/2026-07/2026-07-31-2026-07-31-wp510-*.md.
@@ -1509,13 +2178,12 @@ if [ "$CMD" = "open" ]; then
   CLEAN_SLUG="${SLUG:-$WP}"
   CLEAN_SLUG="${CLEAN_SLUG#"$(now_date)"-}"
   ORZ_BASENAME="$(now_month)/$(now_date)-${CLEAN_SLUG}.md"
-  # WP-526 Ф2 (29.08): `open` is the only writer, so it's the only place that
+  # WP-526 Phase 2 (29.08): `open` is the only writer, so it's the only place that
   # needs the strict (fail-closed-if-broken) resolution -- overrides the
   # passive default set at the top of the script for read-only commands.
-  ORZ_DIR="$(resolve_orz_sessions_dir)"
+  ORZ_DIR="$(resolve_orz_sessions_dir --no-create)"
   ORZ_FILE="$ORZ_DIR/$ORZ_BASENAME"
-  mkdir -p "$(dirname "$ORZ_FILE")"
-  # --- WP-485 Ф14: logical freeze on open (carve-outs: --isolate, --canonical-owner, exact-slug re-entry) ---
+  # --- WP-485 Phase 14: logical freeze on open (carve-outs: --isolate, --canonical-owner, exact-slug re-entry) ---
   if [ "${#FROZEN_CANONICAL_PATHS[@]}" -gt 0 ] && [ -z "${CANONICAL_OWNER:-}" ] && [ "${ISOLATE_FLAG:-0}" != "1" ]; then
     ACTUAL_CWD_TOPLEVEL=$(frozen_checkout_match)
     if [ -n "$ACTUAL_CWD_TOPLEVEL" ]; then
@@ -1537,25 +2205,35 @@ if [ "$CMD" = "open" ]; then
     fi
   fi
 
-  # --- WP-485 Ф14: open --isolate (happy-path + re-entry) ---
+  # --- WP-485 Phase 14: open --isolate (happy-path + re-entry) ---
   if [ "${ISOLATE_FLAG:-0}" = "1" ]; then
     type with_isolate_lock >/dev/null 2>&1 || fail "--isolate: session-guard-isolate-lib.sh не подключён" 1
     [ -z "${CANONICAL_OWNER:-}" ] || fail "--isolate и --canonical-owner взаимоисключающи" 1
     [ -n "$SLUG" ] && validate_isolate_slug "$SLUG"
     ISOLATE_BASE_DIR="$(git rev-parse --show-toplevel 2>/dev/null || true)"
     [ -n "$ISOLATE_BASE_DIR" ] || fail "--isolate: текущий каталог не git-репозиторий" 1
+    # issue #1209: fetch/worktree add below used to target the literal "origin/main",
+    # so an install whose governance repo defaults to e.g. "master" could never open
+    # an isolated worktree. Same resolution as strategist.sh resolve_default_branch()
+    # (issue #1097/#1195): read the already-cloned repo's remote HEAD symref, no
+    # network call; "main" only as fallback when that symref is missing.
+    ISOLATE_DEFAULT_BRANCH="$(git -C "$ISOLATE_BASE_DIR" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's#^refs/remotes/origin/##' || true)"
+    ISOLATE_DEFAULT_BRANCH="${ISOLATE_DEFAULT_BRANCH:-main}"
     if [ -n "${BASE_SHA:-}" ]; then
-      git -C "$ISOLATE_BASE_DIR" cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+      GIT_NO_LAZY_FETCH=1 git -C "$ISOLATE_BASE_DIR" cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
         || fail "--isolate: --base-sha '$BASE_SHA' не является коммитом в ($ISOLATE_BASE_DIR)" 1
+      # A partial clone can have the commit but not its blobs. worktree add
+      # otherwise fetches them implicitly from the promisor remote. Probe all
+      # reachable objects without lazy fetch before creating a branch.
+      if ! ISOLATE_LOCAL_OBJECTS=$(GIT_NO_LAZY_FETCH=1 git -C "$ISOLATE_BASE_DIR" rev-list --objects --missing=print "$BASE_SHA" 2>/dev/null); then
+        fail "--isolate: не удалось проверить локальные объекты --base-sha '$BASE_SHA'; канон не изменён" 1
+      fi
+      if printf '%s\n' "$ISOLATE_LOCAL_OBJECTS" | grep -q '^?'; then
+        fail "--isolate: --base-sha '$BASE_SHA' неполон локально (отсутствуют объекты partial clone); подключись к origin и догрузи объекты либо выбери полный локальный коммит. Канон не изменён" 1
+      fi
     fi
-    ISOLATE_BASE_ORIGIN="$(git -C "$ISOLATE_BASE_DIR" remote get-url origin 2>/dev/null || printf '%s\n' "no-origin")"
-    case "$ISOLATE_BASE_ORIGIN" in
-      *://*@*)
-        _sch="${ISOLATE_BASE_ORIGIN%%://*}"; _rest="${ISOLATE_BASE_ORIGIN#*://}"
-        ISOLATE_BASE_ORIGIN="${_sch}://${_rest##*@}"
-        ;;
-    esac
-    printf 'session-guard: --isolate: изолирую %q (origin: %q)\n' "$ISOLATE_BASE_DIR" "$ISOLATE_BASE_ORIGIN" >&2
+    # A remote URL can carry credentials in userinfo, path, query or fragment.
+    printf 'session-guard: --isolate: изолирую %q (remote: origin)\n' "$ISOLATE_BASE_DIR" >&2
     ISOLATE_STORE_DIR="$IWE_ROOT/.iwe-runtime/isolated-worktrees"
     mkdir -p "$ISOLATE_STORE_DIR"
     ISOLATE_STORE_DIR_REAL="$(realpath "$ISOLATE_STORE_DIR")"
@@ -1565,9 +2243,23 @@ if [ "$CMD" = "open" ]; then
     [ -f "$ISOLATE_EXISTING_SEM" ] && ISOLATE_SEM_EXISTS=1 || ISOLATE_SEM_EXISTS=0
 
     # Dirty policy: first open on frozen path = advisory; re-entry = allowlist only
+    # issue #1572: update.sh/setup.sh keep their own records in the workspace root
+    # (.claude.md.base, .claude.md.delivered, .memory-deployed.tsv). They must stay
+    # there (the next update reads them) and the platform does not own the root's
+    # .gitignore, so an untracked copy of exactly these files in the workspace root
+    # is not "uncommitted work" and must not block --isolate.
+    ISOLATE_ON_WORKSPACE_ROOT=0
+    if [ "$(realpath "$ISOLATE_BASE_DIR" 2>/dev/null || echo "$ISOLATE_BASE_DIR")" = "$(realpath "$IWE_ROOT" 2>/dev/null || echo "$IWE_ROOT")" ]; then
+      ISOLATE_ON_WORKSPACE_ROOT=1
+    fi
     ISOLATE_DIRTY_ENTRIES=()
     while IFS= read -r -d '' isolate_status_entry; do
       [ -n "$isolate_status_entry" ] || continue
+      if [ "$ISOLATE_ON_WORKSPACE_ROOT" = "1" ]; then
+        case "$isolate_status_entry" in
+          '?? .claude.md.base'|'?? .claude.md.delivered'|'?? .memory-deployed.tsv') continue ;;
+        esac
+      fi
       ISOLATE_DIRTY_ENTRIES+=("$isolate_status_entry")
     done < <(git -C "$ISOLATE_BASE_DIR" status --porcelain -z --untracked-files=all 2>/dev/null)
     if [ "${#ISOLATE_DIRTY_ENTRIES[@]}" -gt 0 ]; then
@@ -1615,29 +2307,63 @@ if [ "$CMD" = "open" ]; then
         return 0
       fi
       if [ -z "${BASE_SHA:-}" ]; then
-        git -C "$ISOLATE_BASE_DIR" fetch origin main >/dev/null 2>&1 \
-          || fail "--isolate: git fetch origin main не удался" 1
-        git -C "$ISOLATE_BASE_DIR" worktree add -b "$ISOLATED_WORKTREE_BRANCH" "$ISOLATED_WORKTREE_PATH" origin/main \
-          || fail "--isolate: git worktree add не удался" 1
+        local fetch_error fetch_reason fetch_rc local_sha offline_command
+        local offline_args
+        if fetch_error=$(LC_ALL=C GIT_TERMINAL_PROMPT=0 git -C "$ISOLATE_BASE_DIR" fetch origin "$ISOLATE_DEFAULT_BRANCH" 2>&1); then
+          :
+        else
+          fetch_rc=$?
+          fetch_reason=$(_isolate_fetch_reason "$fetch_error" "$ISOLATE_DEFAULT_BRANCH")
+          echo "session-guard: --isolate: origin/$ISOLATE_DEFAULT_BRANCH недоступен: $fetch_reason (git fetch, код $fetch_rc)." >&2
+          local_sha=$(git -C "$ISOLATE_BASE_DIR" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)
+          if [ -n "$local_sha" ]; then
+            printf 'session-guard: Проверь локальную ревизию: git -C %q show -s --format=%%H\\ %%s %q\n' "$ISOLATE_BASE_DIR" "$local_sha" >&2
+            offline_args=(bash "$SESSION_GUARD_SELF" open --isolate --wp "$WP" --task "$TASK" --slug "$SLUG" --agent "$AGENT" --base-sha "$local_sha")
+            [ -n "$SESSION_ID_ARG" ] && offline_args+=(--session-id "$SESSION_ID_ARG")
+            printf -v offline_command '%q ' "${offline_args[@]}"
+            printf 'session-guard: Офлайн после проверки ревизии: (cd -- %q && %s)\n' "$ISOLATE_BASE_DIR" "$offline_command" >&2
+          fi
+          return 1
+        fi
+        _isolate_add_worktree "$ISOLATE_BASE_DIR" "$ISOLATED_WORKTREE_PATH" "$ISOLATED_WORKTREE_BRANCH" \
+          "origin/$ISOLATE_DEFAULT_BRANCH" "$ISOLATE_STORE_DIR_REAL"
       else
-        # Pin exact commit; still refresh remotes best-effort so origin stays usable for later push
-        git -C "$ISOLATE_BASE_DIR" fetch origin main >/dev/null 2>&1 || true
-        git -C "$ISOLATE_BASE_DIR" worktree add -b "$ISOLATED_WORKTREE_BRANCH" "$ISOLATED_WORKTREE_PATH" "$BASE_SHA" \
-          || fail "--isolate: git worktree add от --base-sha не удался" 1
+        _isolate_add_worktree "$ISOLATE_BASE_DIR" "$ISOLATED_WORKTREE_PATH" "$ISOLATED_WORKTREE_BRANCH" \
+          "$BASE_SHA" "$ISOLATE_STORE_DIR_REAL" offline
       fi
-      real=$(realpath "$ISOLATED_WORKTREE_PATH" 2>/dev/null || echo "$ISOLATED_WORKTREE_PATH")
-      case "$real" in
-        "$ISOLATE_STORE_DIR_REAL"/*) : ;;
-        *)
-          git -C "$ISOLATE_BASE_DIR" worktree remove --force "$ISOLATED_WORKTREE_PATH" 2>/dev/null || rm -rf "$ISOLATED_WORKTREE_PATH"
-          fail "--isolate: worktree вне store — удалён" 1
-          ;;
-      esac
     }
     with_isolate_lock "$SESSION_ID" _fmt_isolate_create
     ISOLATED_WORKTREE_PATH=$(realpath "$ISOLATED_WORKTREE_PATH" 2>/dev/null) \
       || fail "--isolate: не удалось канонизировать путь worktree" 1
   fi
+
+  # issue #1279: OPEN_LOG defaulted to the canonical governance repo
+  # ($IWE_ROOT/$GOV_REPO) at module scope, before --isolate was even parsed,
+  # so `open` under isolate still appended to the frozen canonical checkout —
+  # the same drift resolve_orz_sessions_dir() already avoids for the ORZ
+  # scaffold. Redirect it into the isolated worktree so the allowlist
+  # registration below (which keys off this same variable) and the actual
+  # append target agree.
+  # issue #1577: only when the isolated worktree IS the governance repo. An
+  # isolate of another repo (the IWE root started from ~/IWE) has no inbox/:
+  # the line landed in an untracked file of that copy, never reached the
+  # governance log, and later blocked `git worktree remove`.
+  if [ "${ISOLATE_FLAG:-0}" = "1" ] && [ -n "${ISOLATED_WORKTREE_PATH:-}" ] \
+     && same_git_repo "$ISOLATE_BASE_DIR" "$IWE_ROOT/$GOV_REPO"; then
+    OPEN_LOG="$ISOLATED_WORKTREE_PATH/inbox/open-sessions.log"
+    mkdir -p "$(dirname "$OPEN_LOG")"
+  fi
+  # issue #1279: without MC-sessions the ORZ scaffold falls back to
+  # $GOV_REPO/sessions -- inside the frozen canon. When the isolated worktree
+  # is the governance repo itself, put the scaffold there; the semaphore's
+  # orz_sessions_dir tells close where to find it.
+  if [ "${ISOLATE_FLAG:-0}" = "1" ] && [ -n "${ISOLATED_WORKTREE_PATH:-}" ] \
+     && [ "$ORZ_DIR" = "$IWE_ROOT/$GOV_REPO/sessions" ] \
+     && same_git_repo "$ISOLATE_BASE_DIR" "$IWE_ROOT/$GOV_REPO"; then
+    ORZ_DIR="$ISOLATED_WORKTREE_PATH/sessions"
+    ORZ_FILE="$ORZ_DIR/$ORZ_BASENAME"
+  fi
+  mkdir -p "$(dirname "$ORZ_FILE")"
 
   if [ "${ISOLATE_FLAG:-0}" = "1" ] && [ -f "$SEM_FILE" ]; then
     echo "Session OPEN (re-entry): $SEM_FILE (WP: $WP, agent: $AGENT, slug: ${SLUG:-$WP})"
@@ -1659,9 +2385,9 @@ if [ "$CMD" = "open" ]; then
     echo "opened_at: $(now_iso)"
     echo "created_at: $(now_iso)"
     echo "session_id: $SESSION_ID"
-    [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && echo "harness_session_id: $CLAUDE_CODE_SESSION_ID"
+    _print_harness_line "$AGENT"
     echo "close_path: ${CLOSE_PATH:-unknown}"
-    # WP-484 point-patch + WP-485 Ф14: without isolate, governance_worktree is
+    # WP-484 point-patch + WP-485 Phase 14: without isolate, governance_worktree is
     # the canonical $IWE_ROOT/$GOV_REPO (helps root readers on close). With
     # --isolate, fields above already point at the isolated worktree.
     if [ "${ISOLATE_FLAG:-0}" = "1" ] && [ -n "${ISOLATED_WORKTREE_PATH:-}" ]; then
@@ -1669,7 +2395,7 @@ if [ "$CMD" = "open" ]; then
       echo "isolated_worktree: $ISOLATED_WORKTREE_PATH"
       echo "isolated_branch: $ISOLATED_WORKTREE_BRANCH"
     else
-      echo "governance_worktree: $IWE_ROOT/$GOV_REPO"
+      echo "governance_worktree: $(governance_checkout_for_cwd)"
     fi
     echo "orz_sessions_dir: $ORZ_DIR"
     echo "orz_file: $ORZ_BASENAME"
@@ -1683,10 +2409,17 @@ if [ "$CMD" = "open" ]; then
     # this script returns (verified live: recorded pid was dead within the
     # same second). Other agents get no pid line, same as before this fix —
     # strictly not worse, dead-pid check simply still can't fire for them.
+    _open_pid=""
     if [ -n "$OWNER_PID" ]; then
       echo "pid: $OWNER_PID"
+      _open_pid="$OWNER_PID"
     elif [ -n "${CLAUDE_PID:-}" ]; then
       echo "pid: $CLAUDE_PID"
+      _open_pid="$CLAUDE_PID"
+    fi
+    if [ -n "$_open_pid" ]; then
+      _open_pid_start_id=$(_owner_pid_start_id "$_open_pid")
+      [ -n "$_open_pid_start_id" ] && echo "pid_start_id: $_open_pid_start_id"
     fi
     echo "---"
     # initial --files CSV → append-log entries (git-root-relative expected from caller)
@@ -1697,7 +2430,7 @@ if [ "$CMD" = "open" ]; then
         [ -n "$init_file" ] && echo "file: $init_file"
       done
     fi
-    # Ф32 п.5 (WP-484, 31.07): `open` creates the ORZ scaffold itself below — its
+    # Phase 32 item 5 (WP-484, 31.07): `open` creates the ORZ scaffold itself below — its
     # first commit is a brand-new git path (status A), which the scope gate never
     # mtime-bypasses. Without this line every session's OWN report needed a
     # separate `note-file` call just to survive the gate it forgot about — live-
@@ -1707,7 +2440,7 @@ if [ "$CMD" = "open" ]; then
     # $ORZ_DIR's PARENT (governance-repo root — sessions/<...>), same convention
     # every other `file:` line already uses.
     echo "file: $(basename "$ORZ_DIR")/$ORZ_BASENAME"
-    # WP-485 Ф14: open appends OPEN_LOG under governance inbox — register for re-entry allowlist
+    # WP-485 Phase 14: open appends OPEN_LOG under governance inbox — register for re-entry allowlist
     if [ -n "${OPEN_LOG:-}" ]; then
       case "$OPEN_LOG" in
         "$IWE_ROOT/$GOV_REPO"/*)
@@ -1975,6 +2708,18 @@ if [ "$CMD" = "close" ]; then
       fail "close --housekeeping: нет активной housekeeping-сессии '${HOUSEKEEPING}' для $AGENT" 3
     fi
     _ensure_session_transition_lock "$HK_FILE" "$HK_SESSION_ID"
+    # Installations opened before the #1419 fix still hold an earlier run's
+    # .closed next to today's open; the helper keeps this run's own staged one.
+    # Identity first, so a foreign .open changes nothing.
+    grep -qx "agent: $AGENT" "$HK_FILE" && grep -qx "session_id: $HK_SESSION_ID" "$HK_FILE" \
+      || fail "close --housekeeping: exact identity/terminal state не прошли проверку" 1
+    # issue #1506: checked under the transition lock, so a marker swapped in
+    # after the caller's own check is not closed.
+    if [ "$ONLY_OWN_HARNESS" = 1 ] && ! _caller_owns_record "$HK_FILE" "$AGENT"; then
+      fail "close --housekeeping: '${HOUSEKEEPING}': $(_not_own_reason "$AGENT"); не трогаю" 3
+    fi
+    _archive_previous_terminal "${HK_FILE}.closed" "$HK_FILE" \
+      || fail "close --housekeeping: прошлый .closed не удалось перенести в архив; open сохранён" 1
     _locked_open_identity "$HK_FILE" "$AGENT" "$HK_SESSION_ID" 1 \
       || fail "close --housekeeping: exact identity/terminal state не прошли проверку" 1
     HK_CLOSE_ATTEMPT=$(_atomic_append_open "$HK_FILE" "$AGENT" "$HK_SESSION_ID" \
@@ -1982,6 +2727,9 @@ if [ "$CMD" = "close" ]; then
       || fail "close --housekeeping: не удалось подготовить durable receipt" 1
     [ -n "$HK_CLOSE_ATTEMPT" ] \
       || fail "close --housekeeping: durable receipt не вернул attempt id" 1
+    # issue #1659: a strategy session opened with --isolate delivers its copy here,
+    # the same step a WP close runs.
+    _publish_isolated_worktree "$HK_FILE"
     _terminal_close_no_clobber "$HK_FILE" "$AGENT" "$HK_SESSION_ID" "$HK_CLOSE_ATTEMPT" \
       || fail "close --housekeeping: terminal destination занят другим inode; open сохранён" 1
     rm -f "${HK_FILE}.lease"
@@ -2053,19 +2801,24 @@ if [ "$CMD" = "close" ]; then
 
   ORZ_BASENAME=$(grep "^orz_file: " "$SEM_FILE" | cut -d' ' -f2- || true)
   if [ -z "$ORZ_BASENAME" ]; then
-    # Fallback для старых семафоров без поля orz_file
+    # Fallback for old semaphores without the orz_file field
     OPENED_DATE=$(grep "^opened_at: " "$SEM_FILE" | cut -d' ' -f2- | cut -dT -f1 || true)
     OPENED_DATE="${OPENED_DATE:-$(now_date)}"
     ORZ_BASENAME="${OPENED_DATE:0:7}/${OPENED_DATE}-${SLUG:-$WP}.md"
   fi
-  # WP-526 Ф2 (29.08): must resolve the same way `open` did, or `close` looks
+  # WP-526 Phase 2 (29.08): must resolve the same way `open` did, or `close` looks
   # for the ORZ file at the passive legacy default while `open` actually
   # wrote it under MC-sessions -- validate_orz below would then fail on an
-  # existing, correctly-written file. This semaphore has no orz_sessions_dir
-  # field (root's more evolved variant does) to read the resolved dir back
-  # from, but the resolver is a pure function of current filesystem state,
-  # so recomputing it here agrees with what `open` computed moments earlier.
-  ORZ_DIR="$(resolve_orz_sessions_dir)"
+  # existing, correctly-written file. The semaphore records the directory
+  # open actually used (orz_sessions_dir); under --isolate on an install
+  # without MC-sessions that is the isolated worktree, which the resolver
+  # cannot recompute (issue #1279). Older semaphores fall back to it.
+  ORZ_DIR=$(grep "^orz_sessions_dir: " "$SEM_FILE" | cut -d' ' -f2- || true)
+  if [ -z "$ORZ_DIR" ] || [ ! -d "$ORZ_DIR" ]; then
+    # --no-create: close only reads; recreating $GOV_REPO/sessions here would
+    # write into a frozen canon just before validation fails.
+    ORZ_DIR="$(resolve_orz_sessions_dir --no-create)"
+  fi
   ORZ_FILE="$ORZ_DIR/$ORZ_BASENAME"
 
   echo "Session CLOSE: проверяю ORZ $ORZ_FILE ..."
@@ -2073,12 +2826,12 @@ if [ "$CMD" = "close" ]; then
     fail "ORZ не прошёл валидацию. Исправь замечания выше и повтори close. Семафор остаётся активным." 5
   fi
 
-  # issue #356: карта раннера — capability-aware гейт. У свежей пользовательской
-  # установки шаблона может не быть process-runner.py/quick-close.yaml вовсе —
-  # тогда Quick Close продолжается вручную (runner_check=not_applicable), видимо
-  # для пилота, а не блокируется навсегда несуществующим раннером. Проверка
-  # потерялась при доставке авторской копии 09-11.08 (у автора раннер есть всегда)
-  # — восстановлена в WP-7 Ф71, сторожится тестом T22.
+  # issue #356: the runner map is a capability-aware gate. A fresh user
+  # installation of the template may have no process-runner.py/quick-close.yaml at all —
+  # in that case Quick Close continues manually (runner_check=not_applicable), visibly
+  # to the pilot, instead of being blocked forever by a nonexistent runner. The check
+  # was lost when the author's copy was delivered on 09-11.08 (the author always has the runner)
+  # — restored in WP-7 Phase 71, guarded by test T22.
   RUNNER_BIN="$IWE_ROOT/$GOV_REPO/scripts/process-runner.py"
   RUNNER_GRAPH="$IWE_ROOT/$GOV_REPO/scripts/processes/quick-close.yaml"
   if [ ! -f "$RUNNER_BIN" ] || [ ! -f "$RUNNER_GRAPH" ]; then
@@ -2088,9 +2841,9 @@ if [ "$CMD" = "close" ]; then
       FORCED_CARD="declared-peer-session:$SLUG"
     fi
   else
-  # Quick Close — не текстовая декларация: именно терминальная карточка раннера
-  # доказывает, что эта сессия прошла обязательный процесс. Сопоставление по slug
-  # не даёт чужой параллельной карточке закрыть текущую сессию.
+  # Quick Close is not a text declaration: it is the runner's terminal card
+  # that proves this session went through the mandatory process. Matching by slug
+  # prevents someone else's parallel card from closing the current session.
   RUNNER_CARD="$IWE_ROOT/$GOV_REPO/inbox/agent/tasks/RUN-quick-close-${SLUG}"'*.md'
   RUNNER_OK=""
   for card in $RUNNER_CARD; do
@@ -2101,31 +2854,31 @@ if [ "$CMD" = "close" ]; then
     break
   done
 
-  # WP-484 Ф118 / WP-530 Ф18 (порт из авторского source, 30.08.2026): сессия,
-  # открытая с "open --close-path peer-session", по определению никогда не
-  # создаёт RUN-quick-close-*.md — её протокол закрытия (DP.SC.154 Шаг
-  # 4.5.1/4.5.2) прямой git commit, не раннер. Без этого обхода close требовал
-  # у пир-сессии карточку чужого ритуала (живой отказ 30.08). close_path
-  # записан этим же скриптом при open — достаточное свидетельство.
+  # WP-484 Phase 118 / WP-530 Phase 18 (ported from the author's source, 30.08.2026): a session
+  # opened with "open --close-path peer-session" by definition never
+  # creates RUN-quick-close-*.md — its closing protocol (DP.SC.154 Step
+  # 4.5.1/4.5.2) is a direct git commit, not the runner. Without this bypass close demanded
+  # a card of someone else's ritual from a peer session (live refusal 30.08). close_path
+  # is written by this same script at open — sufficient evidence.
   # ${SEM_FILE:-}: T22 sources this window standalone under set -u with no
   # semaphore stub; empty path -> grep fails -> bypass correctly not taken.
   if [ -z "$RUNNER_OK" ] && grep -q '^close_path: peer-session$' "${SEM_FILE:-}" 2>/dev/null; then
     RUNNER_OK="declared-peer-session:$SLUG"
-    # WP-484 Ф133 (порт из авторского source, найдено 04.09.2026, пир-сессия
-    # 2026-09-04-23-wp561-peer-session-closed-ledger-gap): без FORCED_CARD
-    # блок ledger session_closed_direct ниже не срабатывает для этой ветки —
-    # пир-сессии молча оставались без записи о закрытии в дневном журнале.
+    # WP-484 Phase 133 (ported from the author's source, found 04.09.2026, peer session
+    # 2026-09-04-23-wp561-peer-session-closed-ledger-gap): without FORCED_CARD
+    # the session_closed_direct ledger block below does not fire for this branch —
+    # peer sessions silently remained without a closing record in the daily journal.
     FORCED_CARD="declared-peer-session:$SLUG"
     echo "Session CLOSE: close_path=peer-session объявлен при open — раннер не требуется (WP-484 Ф118)." >&2
   fi
 
-  # --force-no-reflection (WP-484, 08.08, пилот): рефлексия про настроение дня
-  # блокирует close, даже когда содержательная работа (commit+push) уже
-  # подтверждена картой раннера — живой разбор показал, что вопрос рефлексии
-  # часто рендерится ПОСЛЕ команды «закрывай», пилот её физически не видит.
-  # Bypass узкий и предметный, не общий «пропусти карту раннера»: требует
-  # ИМЕННО блокировку на этом шаге и подтверждённый push — другой сбой раннера
-  # (упавший push, отменённый до commit-push прогон) этим флагом не спрятать.
+  # --force-no-reflection (WP-484, 08.08, pilot): the reflection about the mood of the day
+  # blocks close even when the substantive work (commit+push) has already been
+  # confirmed by the runner card — a live analysis showed that the reflection question is
+  # often rendered AFTER the "close" command, so the pilot physically does not see it.
+  # The bypass is narrow and specific, not a general "skip the runner card": it requires
+  # EXACTLY a block at this step and a confirmed push — another runner failure
+  # (a failed push, a run cancelled before commit-push) cannot be hidden with this flag.
   if [ -z "$RUNNER_OK" ] && [ -n "${FORCE_NO_REFLECTION:-}" ]; then
     for card in $RUNNER_CARD; do
       [ -f "$card" ] || continue
@@ -2162,20 +2915,8 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
   [ -n "$CLOSE_ATTEMPT" ] \
     || fail "close: durable receipt не вернул attempt id; open сохранён" 1
 
-  # WP-485 Ф14: happy-path isolate publish (full isolate-push/v2 journal deferred)
-  ISOLATE_WT=$(grep "^isolated_worktree: " "$SEM_FILE" 2>/dev/null | head -1 | cut -d" " -f2- || true)
-  if [ -n "$ISOLATE_WT" ] && [ -d "$ISOLATE_WT" ]; then
-    if PUSH_BIN=$(resolve_isolate_push_script); then
-      echo "session-guard: close: isolate-push через $PUSH_BIN" >&2
-      if ! bash "$PUSH_BIN" "$ISOLATE_WT" main; then
-        echo "⚠️  isolate-push не завершился успешно — worktree оставлен: $ISOLATE_WT" >&2
-      else
-        git -C "$(git -C "$ISOLATE_WT" rev-parse --git-common-dir 2>/dev/null | sed "s|/.git$||;s|/$||" || true)" worktree remove --force "$ISOLATE_WT" 2>/dev/null           || git worktree remove --force "$ISOLATE_WT" 2>/dev/null           || echo "⚠️  не удалось удалить isolate worktree $ISOLATE_WT" >&2
-      fi
-    else
-      echo "⚠️  isolate-push.sh не найден ($GOV_REPO/scripts или $IWE_ROOT/scripts) — worktree оставлен: $ISOLATE_WT" >&2
-    fi
-  fi
+  # WP-485 Phase 14: happy-path isolate publish (full isolate-push/v2 journal deferred)
+  _publish_isolated_worktree "$SEM_FILE"
 
   _terminal_close_no_clobber "$SEM_FILE" "$AGENT" "$SESSION_ID" "$CLOSE_ATTEMPT" \
     || fail "close: terminal destination занят другим inode; open не удалён" 1
@@ -2209,8 +2950,14 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
   # Warn if local commits are not pushed in repos touched by this session
   _warn_unpushed() {
     local repo="$1"
-    local ahead
-    ahead=$(git -C "$repo" rev-list --left-only --count HEAD...origin/main 2>/dev/null || echo "")
+    local ahead default_branch
+    # issue #1209: same class as the --isolate fetch/worktree-add fix above — a
+    # repo whose default branch isn't "main" always compared against a
+    # nonexistent origin/main here (silently empty $ahead, no warning ever
+    # fired, but the comparison itself was still wrong for such installs).
+    default_branch="$(git -C "$repo" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's#^refs/remotes/origin/##' || true)"
+    default_branch="${default_branch:-main}"
+    ahead=$(git -C "$repo" rev-list --left-only --count "HEAD...origin/$default_branch" 2>/dev/null || echo "")
     if [ -n "$ahead" ] && [ "$ahead" -gt 0 ]; then
       echo "⚠️  $ahead незапушенных коммита в $(basename "$repo"). Выполни: git -C $repo push" >&2
     fi
@@ -2218,8 +2965,20 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
   # Always check the ORZ repo (governance repo, $GOV_REPO)
   _warn_unpushed "$ORZ_DIR"
   # Also check repos inferred from file: entries in the semaphore
-  # Семафор к этому моменту уже опубликован как durable .closed receipt.
-  _seen_repos="$ORZ_DIR"
+  # By this point the semaphore is already published as a durable .closed receipt.
+  # Dedupe by repository root, not by path: ORZ_DIR is a sessions/ subdirectory
+  # of its repo, so a path comparison never matched and warned twice.
+  _seen_repos=$(git -C "$ORZ_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$ORZ_DIR")
+  # issue #823: the governance checkout open actually ran in (a manual linked
+  # worktree is recorded there, see governance_checkout_for_cwd).
+  _gov_wt=$(grep "^governance_worktree: " "$_sem_read" 2>/dev/null | head -1 | cut -d' ' -f2- || true)
+  _gov_top=""
+  [ -n "$_gov_wt" ] && [ -d "$_gov_wt" ] && _gov_top=$(git -C "$_gov_wt" rev-parse --show-toplevel 2>/dev/null || true)
+  if [ -n "$_gov_top" ] && ! printf '%s\n' "$_seen_repos" | grep -qxF "$_gov_top"; then
+    _seen_repos="$_seen_repos
+$_gov_top"
+    _warn_unpushed "$_gov_top"
+  fi
   while IFS= read -r _line; do
     [[ "$_line" =~ ^file:\ (.*) ]] || continue
     _repo=$(git -C "$IWE_ROOT/$(dirname "${BASH_REMATCH[1]}")" rev-parse --show-toplevel 2>/dev/null || true)
@@ -2230,14 +2989,14 @@ $_repo"
     _warn_unpushed "$_repo"
   done < <(cat "$_sem_read" 2>/dev/null || true)
 
-  # Best-effort атрибуция ТОЛЬКО для закрытий, обошедших process-runner.py
-  # (порт из авторского source, WP-484 Ф133 — найдено 04.09.2026, пир-сессия
-  # 2026-09-04-23-wp561-peer-session-closed-ledger-gap: этот блок в FMT-копии
-  # отсутствовал вовсе, из-за чего пир-сессии молча не попадали в дневной
-  # журнал). FORCED_CARD непустой на bypass-путях выше (peer-session,
-  # force-no-reflection). Условие обязательно: без него событие писалось бы и
-  # для нормального завершённого раннера, задваивая r23_verdict тем же
-  # смыслом под другим именем. Никогда не проваливает close.
+  # Best-effort attribution ONLY for closes that bypassed process-runner.py
+  # (ported from the author's source, WP-484 Phase 133 — found 04.09.2026, peer session
+  # 2026-09-04-23-wp561-peer-session-closed-ledger-gap: this block was entirely
+  # absent from the FMT copy, so peer sessions silently did not make it into the daily
+  # journal). FORCED_CARD is non-empty on the bypass paths above (peer-session,
+  # force-no-reflection). The condition is mandatory: without it the event would be written
+  # for a normally completed runner as well, doubling r23_verdict with the same
+  # meaning under a different name. Never fails close.
   if [ -n "${FORCED_CARD:-}" ]; then
     _append_direct_close_ledger "$_sem_read"
   fi
@@ -2318,7 +3077,7 @@ print(os.path.relpath(f, r))
       echo "note-file: WARNING — '$REL_PATH' пока не существует в репо '$REPO_NAME' (ни на диске, ни в индексе, ни в HEAD); записан как будущий файл. Если это опечатка — scope gate не пропустит staged-файл." >&2
     fi
   fi
-  # A directory is registered as a directory (QUICKCLOSE-GAPS1 п.2): the trailing
+  # A directory is registered as a directory (QUICKCLOSE-GAPS1 item 2): the trailing
   # slash is what tells the scope gate to cover everything underneath, including
   # files this session has not written yet. Without it a peer session had to
   # re-register each of its own files by hand right before committing.
@@ -2349,7 +3108,7 @@ fi
 #
 # Deliberately a session-guard.sh command, not a Claude-Code-only hook: Kimi and
 # Codex peer sessions call this same script for open/close/note-file already
-# (its own header: "единый gate ... для всех агентов"), so a lock here is the
+# (its own header: "unified gate ... for all agents"), so a lock here is the
 # one place that can actually be cross-agent. A PreToolUse:Edit hook would only
 # ever see Claude Code's own edits -- today's collisions came from a mix of
 # agent types, so a Claude-only mechanism would have caught a fraction of them.
@@ -2409,11 +3168,11 @@ if [ "$CMD" = "unlock-hot-file" ]; then
 fi
 
 # --- AUDIT ---
-# --- RENEW (WP-484 Ф49) ---
-# Продлевает право семафора разрешать коммит. Отдельная команда, а не побочный
-# эффект note-file: продление — намеренный сигнал «сессия жива», и связано оно
-# с конкретным семафором через имя файла аренды, чтобы активность одной сессии
-# не продлевала соседнюю.
+# --- RENEW (WP-484 Phase 49) ---
+# Extends the semaphore's right to allow commits. A separate command, not a side
+# effect of note-file: extension is a deliberate "session is alive" signal, and it is tied
+# to a specific semaphore through the lease file name, so that one session's activity
+# does not extend a neighboring one.
 if [ "$CMD" = "renew" ]; then
   [ "${#POSITIONAL[@]}" -eq 0 ] || fail "renew не принимает позиционные аргументы" 1
   RENEW_AGENT="${AGENT:-${IWE_AGENT:-claude-code}}"
@@ -2423,9 +3182,9 @@ if [ "$CMD" = "renew" ]; then
     [ "$SG_RC" -eq 2 ] && exit 1
     [ "$SG_RC" -eq 0 ] || fail "renew: нет открытой сессии ${RENEW_AGENT}-${SESSION_ID_ARG}" 3
   else
-    # Отказ при неоднозначности теперь живёт в самом select_semaphore (та же
-    # находка Codex касалась и close/note-file), поэтому renew не держит своей
-    # копии перебора — достаточно пробросить код возврата.
+    # The refusal on ambiguity now lives in select_semaphore itself (the same
+    # Codex finding applied to close/note-file too), so renew does not keep its own
+    # copy of the enumeration — it is enough to pass the return code through.
     SEM_FILE=$(select_semaphore "$RENEW_AGENT" "${WP:-}" "${SLUG:-}") && SG_RC=0 || SG_RC=$?
     [ "$SG_RC" -eq 2 ] && exit 1
     if [ "$SG_RC" -ne 0 ] || [ -z "$SEM_FILE" ] || [ ! -f "$SEM_FILE" ]; then
@@ -2445,22 +3204,22 @@ if [ "$CMD" = "renew" ]; then
     echo "session_id: $RENEW_SESSION_ID"
   } > "$LEASE_TMP"
   chmod 600 "$LEASE_TMP"
-  # Параллельный close мог переименовать семафор, пока мы собирали аренду —
-  # тогда публикация создала бы осиротевший .lease и отрапортовала о продлении
-  # уже закрытой сессии (Codex, холодное ревью 04.08).
+  # A parallel close could have renamed the semaphore while we were assembling the lease —
+  # then publishing would have created an orphaned .lease and reported the extension of
+  # an already closed session (Codex, cold review 04.08).
   if [ ! -f "$SEM_FILE" ]; then
     rm -f "$LEASE_TMP"
     fail "renew: сессия $(basename "$SEM_FILE") закрылась во время продления — продлевать нечего" 3
   fi
-  # Замена целиком, а не дописывание: файл аренды всегда хранит одно значение,
-  # поэтому у читателя нет выбора «первая или последняя запись».
+  # Replace as a whole, not append: the lease file always holds one value,
+  # so the reader has no "first or last entry" choice.
   mv "$LEASE_TMP" "${SEM_FILE}.lease"
   echo "Lease RENEW: $(basename "$SEM_FILE") — права на коммит продлены на $((LEASE_SEC / 60)) мин"
   exit 0
 fi
 
 if [ "$CMD" = "audit" ]; then
-  # WP-526 Ф2 fix (29.08, peer-session 2026-08-29-06-wp526-worktree-guard-continue):
+  # WP-526 Phase 2 fix (29.08, peer-session 2026-08-29-06-wp526-worktree-guard-continue):
   # open (line ~482) and close (line ~668) already re-resolve ORZ_DIR through
   # resolve_orz_sessions_dir() before using it -- audit never did, so it kept
   # reading the top-level legacy default (line 110) even on an install that
@@ -2475,7 +3234,7 @@ if [ "$CMD" = "audit" ]; then
   echo "=== Session Guard Audit (since $SINCE) ==="
   echo
 
-  # 1. Активные семафоры (open без close)
+  # 1. Active semaphores (open without close)
   ACTIVE=$(find "$SESSION_DIR" -name "*.open" -type f 2>/dev/null)
   if [ -n "$ACTIVE" ]; then
     echo "⚠️ Активные сессии без close:"
@@ -2483,10 +3242,10 @@ if [ "$CMD" = "audit" ]; then
       if lease_valid "$f"; then
         echo "  $(basename "$f")"
       else
-        # WP-484 Ф49: просроченная аренда — не смерть сессии, а потеря права
-        # разрешать коммит. Показываем отдельно, чтобы долг был виден человеку
-        # в штатном ритме (Открытие дня читает этот же вывод), а не всплывал
-        # внезапным блоком на коммите.
+        # WP-484 Phase 49: an expired lease is not the death of the session but the loss of the right
+        # to allow commits. Shown separately so that the debt is visible to a human
+        # in the regular rhythm (Day Open reads this same output), and does not surface as
+        # a sudden block at commit.
         echo "  $(basename "$f")  ⏳ права на коммит истекли (renew или close)"
       fi
       sed 's/^/    /' "$f"
@@ -2494,7 +3253,7 @@ if [ "$CMD" = "audit" ]; then
     echo
   fi
 
-  # 2. Сессии в open-sessions.log без ORZ-файла
+  # 2. Sessions in open-sessions.log without an ORZ file
   if [ -f "$OPEN_LOG" ]; then
     echo "Сессии в open-sessions.log без ORZ (после $SINCE):"
     awk -v since="$SINCE" '
@@ -2510,7 +3269,7 @@ if [ "$CMD" = "audit" ]; then
     echo
   fi
 
-  # 3. ORZ-файлы с невалидным frontmatter/секциями
+  # 3. ORZ files with invalid frontmatter/sections
   echo "ORZ-файлы с дефектами (после $SINCE):"
   # Ported alongside validate_orz() (root commit 2779845553): one `git
   # ls-files` snapshot for the whole tree instead of one per file inside
@@ -2532,12 +3291,12 @@ if [ "$CMD" = "audit" ]; then
   rm -f "$AUDIT_TRACKED_SET"
   echo
 
-  # 4. Untracked ORZ-файлы
+  # 4. Untracked ORZ files
   echo "Незакоммиченные ORZ-файлы:"
   git -C "$ORZ_DIR" status --short . 2>/dev/null | grep '^??' || echo "  (нет)"
   echo
 
-  # 5. Stale семафоры старше 7 дней
+  # 5. Stale semaphores older than 7 days
   echo "Stale-семафоры старше 7 дней:"
   find "$SESSION_DIR" -name "*.open" -type f -mtime +7 2>/dev/null | while read -r f; do
     echo "  $(basename "$f")"
@@ -2547,13 +3306,13 @@ if [ "$CMD" = "audit" ]; then
   exit 0
 fi
 
-# --- RECOVER-ORPHANED (WP-484 Ф49, contract designed 04.08 peer-session
-# 2026-08-04-13-session-ttl-f47-draft, ход 1: Codex В4) ---
-# Карантинный файл — уже честная терминальная запись места, где сессия
-# застряла; переименование обратно в `.open` имитировало бы штатное
-# закрытие, которого не было (явно запрещено в записи Ф49). recover-orphaned
-# вместо этого пишет отдельное ledger-событие и метит файл — сам файл
-# карантина остаётся на диске как есть, историю не переписываем.
+# --- RECOVER-ORPHANED (WP-484 Phase 49, contract designed 04.08 peer-session
+# 2026-08-04-13-session-ttl-f47-draft, turn 1: Codex B4) ---
+# The quarantine file is already an honest terminal record of where the session
+# got stuck; renaming it back to `.open` would imitate a normal
+# close that did not happen (explicitly forbidden in the Phase 49 record). recover-orphaned
+# instead writes a separate ledger event and marks the file — the quarantine file itself
+# stays on disk as is, we do not rewrite history.
 if [ "$CMD" = "recover-orphaned" ]; then
   ORPHAN_ARG="${POSITIONAL[0]:-}"
   [ -z "$ORPHAN_ARG" ] && fail "recover-orphaned: missing path argument" 1
@@ -2562,11 +3321,11 @@ if [ "$CMD" = "recover-orphaned" ]; then
     *)  ORPHAN_FILE="$SESSION_DIR/$ORPHAN_ARG" ;;
   esac
   [ -f "$ORPHAN_FILE" ] || fail "recover-orphaned: файл не найден: $ORPHAN_FILE" 1
-  # Review post-consensus (одноразовый verification-запрос Codex, 04.08): команда
-  # принимала любой путь на диске с подходящим именем — не ослабляет Scope gate
-  # (.recovered не даёт прав коммита), но лишняя способность переименовывать файлы
-  # вне каталога семафоров. Канонизируем и запираем в $SESSION_DIR, отклоняем
-  # symlink и повторный вызов на уже восстановленном файле.
+  # Post-consensus review (a one-off Codex verification request, 04.08): the command
+  # accepted any path on disk with a suitable name — this does not weaken the Scope gate
+  # (.recovered gives no commit rights), but it is an extra ability to rename files
+  # outside the semaphore directory. We canonicalize and confine to $SESSION_DIR, reject
+  # symlinks and a repeated call on an already recovered file.
   CANON_FILE=$(python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$ORPHAN_FILE")
   CANON_DIR=$(python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$SESSION_DIR")
   case "$CANON_FILE" in
@@ -2624,7 +3383,7 @@ print(json.dumps({
   exit 0
 fi
 
-# A registered directory covers everything under it (QUICKCLOSE-GAPS1 п.2, found
+# A registered directory covers everything under it (QUICKCLOSE-GAPS1 item 2, found
 # live 04.08): a peer-conversation opens ONE session directory and then writes a
 # dozen files into it as the run goes on. Before this, every one of those files
 # needed its own note-file call right before the commit -- 13 calls for a single
@@ -2645,18 +3404,18 @@ scope_has_path() {  # scope_has_path <semaphore> <repo-relative-path>
 
 # --- GIT PRE-COMMIT CHECK ---
 if [ "$CMD" = "pre-commit-check" ]; then
-  # WP-484 Ф49: право разрешать коммит истекает по аренде и отзывается у ВСЕГО
-  # набора файлов семафора сразу. Частичный отзыв (запретить только новые
-  # `file:`) дыру WP-507 не закрывает: уже перечисленные пути продолжали бы
-  # пропускать чужие правки, сделанные после того, как сессия фактически
-  # прекратилась. Отсюда же исчезновение mtime-байпаса просроченного семафора —
-  # чем он старше, тем больше посторонних файлов проходило «по свежести».
-  # Граница механизма (осознанная, не недосмотр): срок проверяется один раз за
-  # хук, поэтому коммит, начатый за мгновение до истечения аренды, пройдёт.
-  # Повторная проверка перед выходом окно не закрывает — между концом хука и
-  # записью объекта git время идёт в любом случае, — а выглядела бы как
-  # гарантия атомарности. При сроке в 4 часа «просрочен на доли секунды» и
-  # «действителен» описывают одно и то же состояние сессии.
+  # WP-484 Phase 49: the right to allow commits expires by lease and is revoked from the WHOLE
+  # set of the semaphore's files at once. A partial revocation (forbidding only new
+  # `file:`) does not close the WP-507 hole: already listed paths would keep
+  # letting through foreign edits made after the session had in effect
+  # ended. Hence also the removal of the mtime bypass for an expired semaphore —
+  # the older it is, the more extraneous files passed "by freshness".
+  # The mechanism's boundary (deliberate, not an oversight): the expiry is checked once per
+  # hook, so a commit started a moment before the lease expires will pass.
+  # A re-check before exit does not close the window — between the end of the hook and
+  # the write of the git object time passes anyway — but would look like
+  # a guarantee of atomicity. With a 4-hour term, "expired by a fraction of a second" and
+  # "valid" describe the same state of the session.
   ALL_OPEN=$(find "$SESSION_DIR" -name "*.open" -type f 2>/dev/null)
   ACTIVE=""
   EXPIRED=""
@@ -2794,7 +3553,7 @@ EOF
 fi
 
 
-# --- FREEZE-CANONICAL (WP-485 Ф14 / WP-520) ---
+# --- FREEZE-CANONICAL (WP-485 Phase 14 / WP-520) ---
 if [ "$CMD" = "freeze-canonical" ]; then
   FREEZE_PATH="${POSITIONAL[0]:-}"
   [ -z "$FREEZE_PATH" ] && fail "freeze-canonical: missing path argument" 1

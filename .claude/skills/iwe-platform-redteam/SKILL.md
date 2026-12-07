@@ -22,6 +22,8 @@ metadata:
   revised: "2026-08-26"
   compatibility: "Requires repository read access, Git, and Bash; GitHub CLI and disposable containers are optional."
   iwe_integration_revised: "2026-08-27 (peer-session 2026-08-27-05, Claude+Codex); 2026-10-02 (WP-529 F19 finding disposition)"
+audience: author
+runs_on: [claude, kimi, codex]
 ---
 
 # IWE Platform Red Team
@@ -47,6 +49,14 @@ Audit the product as an adversary trying to disprove its release, upgrade, safet
   одноразовая фикстура под temp, и очищает унаследованные `IWE_*`/`WORKSPACE_DIR`
   для каждой команды. Простой предварительный вызов guard без `--` недостаточен:
   он не очистит окружение последующих команд.
+- **Службы в одноразовой пробе не активируются.** Обёртка задаёт `SETUP_CI=1`,
+  ставит в начало `PATH` свои отказывающие заглушки для доступных
+  `launchctl`/`systemctl`/`crontab` и возвращает `BLOCKED`, даже если дочерний
+  скрипт подавил ошибку. Обновление через настоящий релизный канал по-прежнему
+  проверяет доставку файлов и хеши; оно **не** подтверждает активацию служб.
+  Явные пути к менеджерам внутри произвольного дочернего скрипта и замена им
+  `PATH` остаются вне гарантий shell-обёртки: для общей изоляции нужна VM или
+  системная песочница. Не запускать такую пробу на хосте без неё.
 - **Калибровка перед вердиктом (обязательна).** До вывода вердикта о реальном
   кандидате прогнать себя по герметичным фикстурам `tests/run-calibration.sh`:
   `fixtures/known-bad-release` обязан получить `BLOCKED`, `fixtures/known-good-release`

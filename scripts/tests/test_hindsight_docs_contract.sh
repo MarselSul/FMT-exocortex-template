@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# WP-5 Ф38 / #430 and #523: every Hindsight consumer must preserve the same
+# WP-5 Phase 38 / #430 and #523: every Hindsight consumer must preserve the same
 # optional, explicit-opt-in and no-autostart contract.
 set -euo pipefail
 
@@ -167,7 +167,8 @@ fi
 # onboarding surface must reject the unsafe workspace-root vault explicitly.
 README="$ROOT/README.md"
 CLAUDE="$ROOT/CLAUDE.md"
-LEARNING_PATH="$ROOT/docs/LEARNING-PATH.md"
+# The Obsidian answer lives in the quick-reference chapter of the learning path (WP-5 F81.4).
+LEARNING_PATH="$ROOT/docs/learning-path/11-quick-reference.md"
 SETUP_GUIDE="$ROOT/docs/SETUP-GUIDE.md"
 
 require_text "$README" 'отдельный governance-репозиторий (`DS-strategy`)'

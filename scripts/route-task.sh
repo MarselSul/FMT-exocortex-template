@@ -1,23 +1,39 @@
 #!/usr/bin/env bash
-# route-task.sh — Маршрутизатор задач IWE (DP.ROLE.059)
+# route-task.sh — IWE task router (DP.ROLE.059)
 # routing: executor=script  deterministic=true
 # see DP.SC.159, DP.ROLE.059
 #
-# Получает routing-tag из WP Gate или Артефактора → lookup в executor-catalog.yaml →
-# запускает нужный исполнитель (script | haiku | sonnet | opus | mcp-direct | agent | script+judgment).
+# Receives a routing-tag from WP Gate or Artifactor → lookup in executor-catalog.yaml →
+# launches the needed executor (script | haiku | sonnet | opus | mcp-direct | agent | script+judgment).
 #
 # Usage:
 #   route-task.sh --skill <skill-name> [--args "..."]   # strict: no fallback
 #   route-task.sh --tag  <routing-tag>  [--args "..."]   # flex: fallback to Sonnet on miss
-#   route-task.sh --list                                 # показать каталог
-#   route-task.sh --validate                             # проверить каталог
+#   route-task.sh --list                                 # show the catalog
+#   route-task.sh --validate                             # validate the catalog
 #   route-task.sh --json                                 # machine-readable JSON output
 #
 # Exit: 0=OK, 1=error, 2=script_path not found, 3=unknown skill, 4=unsupported executor
 
 set -euo pipefail
 
-IWE_DIR="${IWE_DIR:-$HOME/IWE}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+# issue #1094: the old `${IWE_DIR:-${IWE_ROOT:-${IWE_WORKSPACE:-$HOME/IWE}}}`
+# guessed $HOME/IWE whenever none of the three variables was set — wrong for
+# any non-default workspace location (e.g. a Windows install under C:\iwe)
+# and failed only two steps later, as an opaque "catalog not found". Same
+# shared resolver already used by day-open-pipeline.sh / day-open-preflight.sh:
+# it also derives the root from this script's own location, with a structure
+# check (FMT-exocortex-template/.iwe-runtime must exist there) before
+# accepting that candidate, and fails closed with a clear message instead of
+# guessing. IWE_DIR itself stays the highest-priority override.
+IWE_DIR="$(iwe_resolve_root "${IWE_DIR:-}")" || exit 1
+# issue #1431: an explicit IWE_DIR is returned by the resolver as is; a typo
+# surfaced only later as "catalog not found".
+[[ -d "$IWE_DIR" ]] || { echo "ERROR: workspace root is not a directory: $IWE_DIR" >&2; exit 1; }
 IWE_TEMPLATE="${IWE_TEMPLATE:-$IWE_DIR/FMT-exocortex-template}"
 GOV_REPO="${IWE_GOVERNANCE_REPO:-DS-strategy}"
 CATALOG="${IWE_EXECUTOR_CATALOG:-${IWE_DIR}/${GOV_REPO}/scripts/executor-catalog.yaml}"
@@ -82,6 +98,26 @@ emit_result() {
     fi
 }
 
+# issue #1201: the router journal is a regenerable runtime file, not a work
+# product. When its directory sits inside a git work tree (default: the
+# governance repo's logs/), keep it out of `git status` via the repo-local
+# info/exclude, so installs whose seed .gitignore predates the entry do not
+# see an untracked logs/ at every session close.
+exclude_log_dir_from_git() {
+    local dir="$1" rel exclude pattern
+    git -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1 || return 0
+    rel="$(git -C "$dir" rev-parse --show-prefix 2>/dev/null)" || return 0
+    [[ -n "$rel" ]] || return 0
+    # --git-path is relative to the directory git runs in, which is $dir
+    exclude="$(git -C "$dir" rev-parse --git-path info/exclude 2>/dev/null)" || return 0
+    case "$exclude" in /*) ;; *) exclude="$dir/$exclude" ;; esac
+    pattern="/${rel}"
+    if ! grep -qxF "$pattern" "$exclude" 2>/dev/null; then
+        mkdir -p "$(dirname "$exclude")" 2>/dev/null \
+            && printf '%s\n' "$pattern" >> "$exclude" 2>/dev/null || true
+    fi
+}
+
 emit_error() {
     local skill="$1" result="$2" reason="$3"
     local ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -93,6 +129,7 @@ emit_error() {
     local err_dir
     err_dir="$(dirname "$ERROR_LOG")"
     [[ -d "$err_dir" ]] || mkdir -p "$err_dir"
+    exclude_log_dir_from_git "$err_dir"
     printf "%s\t%s\t%s\t%s\n" "$ts" "$skill" "$result" "$reason" >> "$ERROR_LOG"
 }
 
@@ -105,6 +142,7 @@ log_audit() {
     local audit_dir
     audit_dir="$(dirname "$AUDIT_LOG")"
     [[ -d "$audit_dir" ]] || mkdir -p "$audit_dir"
+    exclude_log_dir_from_git "$audit_dir"
     printf "%s\t%s\t%s\t%s\n" "$ts" "$tag" "$executor" "$result" >> "$AUDIT_LOG"
 }
 
@@ -136,6 +174,8 @@ for entry in cat.get("entries", []):
         print(f"deterministic={'true' if r.get('deterministic') else 'false'}")
         if "script_path" in r:
             print(f"script_path={r['script_path']}")
+        if "script_root" in r:
+            print(f"script_root={r['script_root']}")
         if "model" in r:
             print(f"model={r['model']}")
         if "optimization_priority" in r:
@@ -172,18 +212,53 @@ _resolve_interpreter() {
     fi
 }
 
+_resolve_workspace_script() {
+    "$RESOLVED_PYTHON3" - "$IWE_DIR" "$1" << 'PYEOF'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1]).expanduser().resolve()
+relative = Path(sys.argv[2])
+if relative.is_absolute() or not relative.parts or relative.parts[0] != "scripts" or ".." in relative.parts:
+    sys.exit(2)
+try:
+    target = (root / relative).resolve(strict=True)
+    target.relative_to(root)
+except (OSError, ValueError):
+    sys.exit(2)
+if not target.is_file():
+    sys.exit(2)
+print(target)
+PYEOF
+}
+
 run_script() {
     local skill_name="$1"
     local script_path="$2"
     local args="${3:-}"
     local allow_fallback="${4:-true}"
     local routing_path="${5:-$skill_name → script}"
+    local script_root="${6:-template}"
 
-    # executor-catalog.yaml is generated from template SKILL.md frontmatter,
-    # so relative script_path is relative to the template root, not the
-    # workspace root (issue #634).
-    if [[ "$script_path" != /* ]]; then
-        script_path="$IWE_TEMPLATE/$script_path"
+    if [[ "$script_root" == "workspace" ]]; then
+        local resolved_path
+        if ! resolved_path=$(_resolve_workspace_script "$script_path"); then
+            warn "invalid workspace script path: $script_path (skill=$skill_name)"
+            emit_error "$skill_name" "EXEC_FAILED" "workspace script path rejected: $script_path"
+            emit_result "$skill_name" "script" "EXEC_FAILED" "$routing_path"
+            exit 2
+        fi
+        script_path="$resolved_path"
+    elif [[ "$script_root" == "template" ]]; then
+        # Existing catalog entries continue to resolve from the template.
+        if [[ "$script_path" != /* ]]; then
+            script_path="$IWE_TEMPLATE/$script_path"
+        fi
+    else
+        warn "unknown script_root: $script_root (skill=$skill_name)"
+        emit_error "$skill_name" "EXEC_FAILED" "unknown script_root: $script_root"
+        emit_result "$skill_name" "script" "EXEC_FAILED" "$routing_path"
+        exit 2
     fi
 
     if [[ ! -f "$script_path" ]]; then
@@ -214,20 +289,20 @@ run_script() {
     fi
     local script_exit=0
     if [[ -n "$args" ]]; then
-        # issue #679: `read -r -a` splits только по IFS — не понимает кавычки
-        # внутри $args, поэтому `--fault "текст с пробелами"` рассыпался на 4
-        # элемента массива вместо 2. Первая попытка фикса (`eval`) отклонена
-        # на ревью: исполняет ЛЮБОЙ shell-синтаксис в $args ($(...), `` ` ``,
-        # ;, &&), а $args может прийти из agent-fault SKILL.md, где --fault —
-        # свободный текст описания косяка агента, не фиксированный литерал.
-        # Вторая попытка (shlex.split + newline-delimited + mapfile) тоже
-        # отклонена: mapfile — bash4+, системный /bin/bash на macOS без
-        # Homebrew — 3.2; и newline-разделитель ломает токен с буквальным
-        # переносом строки внутри (многоабзацное --fault-описание).
-        # NUL — единственный байт, которого не бывает ни в одном bash-токене
-        # и который shlex-токен тоже не может содержать, поэтому безопасен
-        # как разделитель; временный файл (не $()) — NUL не переживает
-        # command substitution. `while read -d ''` — bash3.2-совместимо.
+        # issue #679: `read -r -a` splits only by IFS — it does not understand quotes
+        # inside $args, so `--fault "text with spaces"` fell apart into 4
+        # array elements instead of 2. The first fix attempt (`eval`) was rejected
+        # in review: it executes ANY shell syntax in $args ($(...), `` ` ``,
+        # ;, &&), and $args may come from agent-fault SKILL.md, where --fault is
+        # free text describing the agent's fault, not a fixed literal.
+        # The second attempt (shlex.split + newline-delimited + mapfile) was also
+        # rejected: mapfile is bash4+, the system /bin/bash on macOS without
+        # Homebrew is 3.2; and a newline delimiter breaks a token with a literal
+        # line break inside (a multi-paragraph --fault description).
+        # NUL is the only byte that occurs in no bash token
+        # and that a shlex token cannot contain either, so it is safe
+        # as a delimiter; a temp file (not $()) — NUL does not survive
+        # command substitution. `while read -d ''` is bash3.2-compatible.
         local ARGS_ARRAY=() shlex_tmp shlex_err
         shlex_tmp=$(mktemp "${TMPDIR:-/tmp}/route-task-args.XXXXXX") || die "mktemp failed"
         if ! shlex_err=$("$RESOLVED_PYTHON3" -c '
@@ -346,25 +421,26 @@ dispatch_skill() {
         die "catalog lookup failed (exit=$lookup_exit)"
     fi
 
-    local executor script_path="" model="" deterministic=""
+    local executor script_path="" script_root="template" model="" deterministic=""
     executor=$(echo "$lookup_result" | grep "^executor=" | cut -d= -f2)
     script_path=$(echo "$lookup_result" | grep "^script_path=" | cut -d= -f2- || true)
+    script_root=$(echo "$lookup_result" | grep "^script_root=" | cut -d= -f2- || echo template)
     model=$(echo "$lookup_result" | grep "^model=" | cut -d= -f2- || true)
     deterministic=$(echo "$lookup_result" | grep "^deterministic=" | cut -d= -f2- || true)
     routing_path="${routing_path}${executor}"
 
-    # issue #679: deterministic:true в каталоге раньше ничего не решал — LLM-
-    # фоллбек при ненайденном скрипте зависел только от того, каким флагом
-    # вызвали роутер (--skill/--tag), не от контракта самого skill-а. Запись,
-    # обещающая "без LLM", могла тихо получить LLM-подмену, если её позвали
-    # через --tag. Каталог теперь важнее выбора вызывающего.
+    # issue #679: deterministic:true in the catalog used to decide nothing — the LLM
+    # fallback when a script was not found depended only on which flag
+    # the router was called with (--skill/--tag), not on the skill's own contract. An entry
+    # promising "no LLM" could quietly get an LLM substitution if it was called
+    # via --tag. The catalog now takes precedence over the caller's choice.
     if [[ "$deterministic" == "true" ]]; then
         allow_fallback="false"
     fi
 
     case "$executor" in
         script)
-            run_script "$skill_name" "$script_path" "$args" "$allow_fallback" "$routing_path"
+            run_script "$skill_name" "$script_path" "$args" "$allow_fallback" "$routing_path" "$script_root"
             ;;
         haiku)
             run_haiku "$skill_name" "$args"
@@ -455,39 +531,37 @@ for ex in ["script", "haiku", "sonnet", "opus", "mcp-direct", "agent", "script+j
 PYEOF
 }
 
+# issue #894: the routing rules live in one place, validate_entry of
+# generate-executor-catalog.py; --validate runs that same code on the built
+# catalog instead of a second, weaker copy of the rules embedded here.
+# Lookup order: next to this script (template scripts/, same install unit as
+# route-task.sh itself), the configured template, then next to the catalog
+# (the governance repo's scripts/, where update.sh delivers the generator).
+find_catalog_generator() {
+    local candidate
+    for candidate in \
+        "$SCRIPT_DIR/generate-executor-catalog.py" \
+        "$IWE_TEMPLATE/scripts/generate-executor-catalog.py" \
+        "$(dirname "$CATALOG")/generate-executor-catalog.py"; do
+        if [[ -f "$candidate" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 validate_catalog() {
     require_python
     require_catalog
-    "$RESOLVED_PYTHON3" - "$CATALOG" << 'PYEOF'
-import sys, yaml
-
-VALID = {"script", "haiku", "sonnet", "opus", "mcp-direct", "agent", "script+judgment"}
-VALID_AGENT_MODELS = {"haiku", "sonnet", "opus"}
-errors = []
-
-with open(sys.argv[1]) as f:
-    cat = yaml.safe_load(f)
-
-for e in cat["entries"]:
-    r = e["routing"]
-    name = e["name"]
-    if r.get("executor") not in VALID:
-        errors.append(f"{name}: invalid executor '{r.get('executor')}'")
-    if "deterministic" not in r:
-        errors.append(f"{name}: missing deterministic")
-    if r.get("executor") == "script" and "script_path" not in r:
-        errors.append(f"{name}: script executor missing script_path")
-    if r.get("executor") == "agent" and r.get("model") not in VALID_AGENT_MODELS:
-        errors.append(f"{name}: agent executor requires model: haiku|sonnet|opus")
-
-if errors:
-    print("FAIL:")
-    for e in errors:
-        print(f"  ❌ {e}")
-    sys.exit(1)
-else:
-    print(f"PASS: {cat['total_entries']} entries validated, no errors")
-PYEOF
+    local generator
+    if ! generator=$(find_catalog_generator); then
+        die "generate-executor-catalog.py not found (looked in $SCRIPT_DIR, $IWE_TEMPLATE/scripts, $(dirname "$CATALOG")); cannot validate the catalog" 1
+    fi
+    # Template-relative script_path is checked against $IWE_TEMPLATE and
+    # workspace script_path against $IWE_DIR: the same roots run_script uses.
+    IWE_DIR="$IWE_DIR" "$RESOLVED_PYTHON3" "$generator" \
+        --validate-catalog "$CATALOG" --template-root "$IWE_TEMPLATE" || exit 1
 }
 
 # ---------------------------------------------------------------------------
@@ -525,7 +599,9 @@ main() {
         list)     show_list ;;
         validate) validate_catalog ;;
         help)
-            grep "^# " "$0" | head -20 | sed 's/^# //'
+            # The header comment ends at the first blank line; below it are
+            # implementation comments, not usage (issue #1431).
+            awk 'NR == 1 { next } /^$/ { exit } { sub(/^# ?/, ""); print }' "$0"
             ;;
         dispatch)
             [[ -z "$skill_name" && "$allow_fallback" == "false" ]] && die "required: --skill <name>"
